@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'screens/main_screen.dart';
+import 'screens/settings_screen.dart'; // Импортируем переменные темы
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
-  // Инициализация Supabase (вставьте ваши данные сюда)
   await Supabase.initialize(
-    url: 'https://dayxlubknzkeizrfxjri.supabase.co',       // <-- Вставьте ваш Project URL
-    anonKey: 'sb_publishable_FvF70-1_PFd_MuxoXiSaTA_Pk1lAEip',       // <-- Вставьте ваш Publishable key
+    url: 'https://dayxlubknzkeizrfxjri.supabase.co',
+    anonKey: 'sb_publishable_FvF70-1_PFd_MuxoXiSaTA_Pk1lAEip', // <-- ВСТАВЬТЕ ВАШ КЛЮЧ СЮДА
   );
   
   runApp(const OrganizerApp());
@@ -19,14 +19,36 @@ class OrganizerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Органайзер',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
-        useMaterial3: true,
-      ),
-      home: const MainScreen(),
+    // ValueListenableBuilder следит за изменениями цвета и темы
+    return ValueListenableBuilder<Color>(
+      valueListenable: colorNotifier,
+      builder: (context, currentColor, _) {
+        return ValueListenableBuilder<ThemeMode>(
+          valueListenable: themeNotifier,
+          builder: (context, currentThemeMode, _) {
+            return MaterialApp(
+              title: 'Органайзер',
+              debugShowCheckedModeBanner: false,
+              theme: ThemeData(
+                colorScheme: ColorScheme.fromSeed(
+                  seedColor: currentColor, // Берем выбранный цвет
+                  brightness: Brightness.light,
+                ),
+                useMaterial3: true,
+              ),
+              darkTheme: ThemeData(
+                colorScheme: ColorScheme.fromSeed(
+                  seedColor: currentColor,
+                  brightness: Brightness.dark,
+                ),
+                useMaterial3: true,
+              ),
+              themeMode: currentThemeMode, // Применяем выбранную тему
+              home: const MainScreen(),
+            );
+          },
+        );
+      },
     );
   }
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'task_list_screen.dart';
 import 'note_list_screen.dart';
+import 'settings_screen.dart'; // Импортируем новый экран
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -12,16 +13,15 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   int _currentIndex = 0;
 
-  // Список экранов
   final List<Widget> _screens = const [
     TaskListScreen(),
     NoteListScreen(),
+    SettingsScreen(), // Добавляем экран в список
   ];
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      // Индекс берет нужный экран из списка
       body: _screens[_currentIndex],
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
@@ -38,6 +38,11 @@ class _MainScreenState extends State<MainScreen> {
             icon: Icon(Icons.note_outlined),
             selectedIcon: Icon(Icons.note),
             label: 'Заметки',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
+            label: 'Настройки', // Новая вкладка
           ),
         ],
       ),

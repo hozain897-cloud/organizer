@@ -44,10 +44,8 @@ class _TaskListScreenState extends State<TaskListScreen> {
       category: category,
     );
 
-    // 1. Сохраняем локально
     await _db.insertTask(newTask);
 
-    // 2. Отправляем в облако Supabase
     try {
       await Supabase.instance.client.from('tasks').insert({
         'title': newTask.title,
@@ -62,19 +60,38 @@ class _TaskListScreenState extends State<TaskListScreen> {
         );
       }
     }
-
     _loadTasks();
   }
 
   Future<void> _toggleTask(Task task) async {
     final updated = task.copyWith(isCompleted: !task.isCompleted);
     await _db.updateTask(updated);
+    
+    try {
+      await Supabase.instance.client
+          .from('tasks')
+          .update({'is_completed': updated.isCompleted})
+          .eq('title', task.title);
+    } catch (e) {
+      debugPrint('Ошибка синхронизации галочки: $e');
+    }
+    
     _loadTasks();
   }
 
   Future<void> _deleteTask(Task task) async {
     if (task.id == null) return;
     await _db.deleteTask(task.id!);
+    
+    try {
+      await Supabase.instance.client
+          .from('tasks')
+          .delete()
+          .eq('title', task.title);
+    } catch (e) {
+      debugPrint('Ошибка удаления из облака: $e');
+    }
+    
     setState(() => _tasks.removeWhere((t) => t.id == task.id));
   }
 
@@ -163,7 +180,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Задачи со второго ПК'),
+        title: const Text('Мои задачи'),
         centerTitle: true,
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
@@ -192,7 +209,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
                     addedCount++;
                   }
                 }
-
                 _loadTasks();
 
                 if (mounted) {
@@ -247,6 +263,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                   ),
                 )
               : ListView.builder(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
                   itemCount: _tasks.length,
                   itemBuilder: (context, index) {
                     final task = _tasks[index];
@@ -258,44 +275,55 @@ class _TaskListScreenState extends State<TaskListScreen> {
                       key: ValueKey(task.id),
                       direction: DismissDirection.endToStart,
                       background: Container(
-                        color: Colors.red,
+                        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.red,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                         alignment: Alignment.centerRight,
                         padding: const EdgeInsets.only(right: 20),
                         child: const Icon(Icons.delete, color: Colors.white),
                       ),
                       onDismissed: (_) => _deleteTask(task),
-                      child: CheckboxListTile(
-                        tileColor: isOverdue ? Colors.red.shade100 : null,
-                        activeColor: isOverdue ? Colors.red : null,
-                        title: Text(
-                          task.title,
-                          style: TextStyle(
-                            decoration: task.isCompleted
-                                ? TextDecoration.lineThrough
-                                : null,
-                            color: task.isCompleted ? Colors.grey : null,
-                          ),
-                        ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Категория: ${task.category}',
-                              style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                      // Обернули в Card для красивого визуального стиля
+                      child: Card(
+                        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                        elevation: 1,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        child: CheckboxListTile(
+                          tileColor: isOverdue ? Colors.red.shade100.withOpacity(0.5) : null,
+                          activeColor: isOverdue ? Colors.red : null,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          title: Text(
+                            task.title,
+                            style: TextStyle(
+                              decoration: task.isCompleted
+                                  ? TextDecoration.lineThrough
+                                  : null,
+                              color: task.isCompleted ? Colors.grey : null,
                             ),
-                            if (task.dueDate != null)
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
                               Text(
-                                'Дедлайн: ${DateFormat('dd.MM.yyyy').format(task.dueDate!)}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: isOverdue ? Colors.red.shade900 : Colors.grey,
-                                  fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
-                                ),
+                                'Категория: ${task.category}',
+                                style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
                               ),
-                          ],
+                              if (task.dueDate != null)
+                                Text(
+                                  'Дедлайн: ${DateFormat('dd.MM.yyyy').format(task.dueDate!)}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: isOverdue ? Colors.red.shade900 : Colors.grey,
+                                    fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          value: task.isCompleted,
+                          onChanged: (_) => _toggleTask(task),
                         ),
-                        value: task.isCompleted,
-                        onChanged: (_) => _toggleTask(task),
                       ),
                     );
                   },
