@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'task_list_screen.dart';
 import 'note_list_screen.dart';
-import 'settings_screen.dart'; // Импортируем новый экран
+import 'settings_screen.dart';
+import '../services/update_service.dart'; // Импортируем сервис
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -16,8 +17,20 @@ class _MainScreenState extends State<MainScreen> {
   final List<Widget> _screens = const [
     TaskListScreen(),
     NoteListScreen(),
-    SettingsScreen(), // Добавляем экран в список
+    SettingsScreen(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    // Проверяем обновления через 1 секунду после открытия экрана, 
+    // чтобы не мешать загрузке интерфейса
+    Future.delayed(const Duration(seconds: 1), () {
+      if (mounted) {
+        UpdateService.checkForUpdates(context);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,7 +55,7 @@ class _MainScreenState extends State<MainScreen> {
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),
             selectedIcon: Icon(Icons.settings),
-            label: 'Настройки', // Новая вкладка
+            label: 'Настройки',
           ),
         ],
       ),
