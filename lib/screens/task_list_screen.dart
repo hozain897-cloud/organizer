@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/db_helper.dart';
 import '../models/task.dart';
+import '../widgets/kanban_board.dart'; // Импортируем доску
 
 class TaskListScreen extends StatefulWidget {
   const TaskListScreen({super.key});
@@ -15,6 +16,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
   final DbHelper _db = DbHelper.instance;
   List<Task> _tasks = [];
   bool _isLoading = true;
+  bool _isKanbanView = false; // Переключатель вида: false - Список, true - Канбан
 
   final List<String> _categories = ['Работа', 'Дом', 'Учёба', 'Общее'];
   String _currentFilter = 'Все';
@@ -36,13 +38,10 @@ class _TaskListScreenState extends State<TaskListScreen> {
     });
   }
 
+  // Добавление задачи (оставил как было, с user_id)
   Future<void> _addTask(String title, DateTime? dueDate, String category) async {
     if (title.trim().isEmpty) return;
-    final newTask = Task(
-      title: title.trim(),
-      dueDate: dueDate,
-      category: category,
-    );
+    final newTask = Task(title: title.trim(), dueDate: dueDate, category: category);
 
     await _db.insertTask(newTask);
 
@@ -52,6 +51,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
         'is_completed': newTask.isCompleted,
         'due_date': newTask.dueDate?.toIso8601String(),
         'category': newTask.category,
+        'user_id': Supabase.instance.client.auth.currentUser!.id,
       });
     } catch (e) {
       if (mounted) {
@@ -63,20 +63,25 @@ class _TaskListScreenState extends State<TaskListScreen> {
     _loadTasks();
   }
 
-  Future<void> _toggleTask(Task task) async {
-    final updated = task.copyWith(isCompleted: !task.isCompleted);
-    await _db.updateTask(updated);
+  // Изменение статуса задачи (для Канбана)
+  Future<void> _updateTaskStatus(Task updatedTask) async {
+    await _db.updateTask(updatedTask);
     
     try {
       await Supabase.instance.client
           .from('tasks')
-          .update({'is_completed': updated.isCompleted})
-          .eq('title', task.title);
+          .update({'is_completed': updatedTask.isCompleted})
+          .eq('title', updatedTask.title);
     } catch (e) {
-      debugPrint('Ошибка синхронизации галочки: $e');
+      debugPrint('Ошибка синхронизации статуса: $e');
     }
     
     _loadTasks();
+  }
+
+  Future<void> _toggleTask(Task task) async {
+    final updated = task.copyWith(isCompleted: !task.isCompleted);
+    await _updateTaskStatus(updated);
   }
 
   Future<void> _deleteTask(Task task) async {
@@ -84,10 +89,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
     await _db.deleteTask(task.id!);
     
     try {
-      await Supabase.instance.client
-          .from('tasks')
-          .delete()
-          .eq('title', task.title);
+      await Supabase.instance.client.from('tasks').delete().eq('title', task.title);
     } catch (e) {
       debugPrint('Ошибка удаления из облака: $e');
     }
@@ -184,21 +186,29 @@ class _TaskListScreenState extends State<TaskListScreen> {
         centerTitle: true,
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
+          // Кнопка переключения вида
+          IconButton(
+            icon: Icon(_isKanbanView ? Icons.view_list : Icons.view_kanban),
+            tooltip: _isKanbanView ? 'Показать списком' : 'Показать канбаном',
+            onPressed: () {
+              setState(() {
+                _isKanbanView = !_isKanbanView;
+              });
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.cloud_sync),
-            tooltip: 'Синхронизировать с облаком',
+            tooltip: 'Синхронизировать',
             onPressed: () async {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Скачиваем данные из облака...')),
+                const SnackBar(content: Text('Скачиваем данные...')),
               );
               try {
                 final cloudData = await Supabase.instance.client.from('tasks').select();
                 int addedCount = 0;
-
                 for (var row in cloudData) {
                   final localTasks = await _db.getAllTasks();
                   bool exists = localTasks.any((t) => t.title == row['title']);
-
                   if (!exists) {
                     await _db.insertTask(Task(
                       title: row['title'],
@@ -210,7 +220,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
                   }
                 }
                 _loadTasks();
-
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text('Синхронизация завершена! Добавлено: $addedCount')),
@@ -223,6 +232,13 @@ class _TaskListScreenState extends State<TaskListScreen> {
                   );
                 }
               }
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.logout),
+            tooltip: 'Выйти',
+            onPressed: () async {
+              await Supabase.instance.client.auth.signOut();
             },
           ),
         ],
@@ -252,82 +268,87 @@ class _TaskListScreenState extends State<TaskListScreen> {
           ),
         ),
       ),
+      // Здесь переключаем вид
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : _tasks.isEmpty
-              ? const Center(
-                  child: Text(
-                    'Пока пусто.\nНажмите + чтобы добавить задачу.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, color: Colors.grey),
-                  ),
+          : _isKanbanView
+              ? KanbanBoard(
+                  tasks: _tasks,
+                  onStatusChange: _updateTaskStatus,
                 )
-              : ListView.builder(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: _tasks.length,
-                  itemBuilder: (context, index) {
-                    final task = _tasks[index];
-                    bool isOverdue = task.dueDate != null &&
-                        task.dueDate!.isBefore(DateTime.now()) &&
-                        !task.isCompleted;
-
-                    return Dismissible(
-                      key: ValueKey(task.id),
-                      direction: DismissDirection.endToStart,
-                      background: Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.red,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        alignment: Alignment.centerRight,
-                        padding: const EdgeInsets.only(right: 20),
-                        child: const Icon(Icons.delete, color: Colors.white),
+              : _tasks.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'Пока пусто.\nНажмите + чтобы добавить задачу.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 16, color: Colors.grey),
                       ),
-                      onDismissed: (_) => _deleteTask(task),
-                      // Обернули в Card для красивого визуального стиля
-                      child: Card(
-                        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        elevation: 1,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        child: CheckboxListTile(
-                          tileColor: isOverdue ? Colors.red.shade100.withOpacity(0.5) : null,
-                          activeColor: isOverdue ? Colors.red : null,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          title: Text(
-                            task.title,
-                            style: TextStyle(
-                              decoration: task.isCompleted
-                                  ? TextDecoration.lineThrough
-                                  : null,
-                              color: task.isCompleted ? Colors.grey : null,
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      itemCount: _tasks.length,
+                      itemBuilder: (context, index) {
+                        final task = _tasks[index];
+                        bool isOverdue = task.dueDate != null &&
+                            task.dueDate!.isBefore(DateTime.now()) &&
+                            !task.isCompleted;
+
+                        return Dismissible(
+                          key: ValueKey(task.id),
+                          direction: DismissDirection.endToStart,
+                          background: Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.red,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.only(right: 20),
+                            child: const Icon(Icons.delete, color: Colors.white),
+                          ),
+                          onDismissed: (_) => _deleteTask(task),
+                          child: Card(
+                            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                            elevation: 1,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            child: CheckboxListTile(
+                              tileColor: isOverdue ? Colors.red.shade100.withOpacity(0.5) : null,
+                              activeColor: isOverdue ? Colors.red : null,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              title: Text(
+                                task.title,
+                                style: TextStyle(
+                                  decoration: task.isCompleted
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                                  color: task.isCompleted ? Colors.grey : null,
+                                ),
+                              ),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Категория: ${task.category}',
+                                    style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                                  ),
+                                  if (task.dueDate != null)
+                                    Text(
+                                      'Дедлайн: ${DateFormat('dd.MM.yyyy').format(task.dueDate!)}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: isOverdue ? Colors.red.shade900 : Colors.grey,
+                                        fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              value: task.isCompleted,
+                              onChanged: (_) => _toggleTask(task),
                             ),
                           ),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Категория: ${task.category}',
-                                style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
-                              ),
-                              if (task.dueDate != null)
-                                Text(
-                                  'Дедлайн: ${DateFormat('dd.MM.yyyy').format(task.dueDate!)}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: isOverdue ? Colors.red.shade900 : Colors.grey,
-                                    fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          value: task.isCompleted,
-                          onChanged: (_) => _toggleTask(task),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                        );
+                      },
+                    ),
       floatingActionButton: FloatingActionButton(
         onPressed: _showAddDialog,
         child: const Icon(Icons.add),
