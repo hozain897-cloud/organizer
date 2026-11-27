@@ -14,11 +14,6 @@ class KanbanBoard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Разделяем задачи на три категории для колонок
-    // В плане (status == 0 и не выполненные)
-    // В работе (status == 1 и не выполненные)
-    // Готово (выполненные, status == 2)
-    
     final todoTasks = tasks.where((t) => t.status == 0 && !t.isCompleted).toList();
     final inProgressTasks = tasks.where((t) => t.status == 1 && !t.isCompleted).toList();
     final doneTasks = tasks.where((t) => t.isCompleted || t.status == 2).toList();
@@ -38,47 +33,105 @@ class KanbanBoard extends StatelessWidget {
   }
 
   Widget _buildColumn(BuildContext context, String title, Color bgColor, List<Task> columnTasks, int columnStatus) {
-    return Container(
-      width: 280,
-      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(12.0),
-            child: Text(
-              '$title (${columnTasks.length})',
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+    return DragTarget<Task>(
+      // Разрешаем принимать любые задачи
+      onWillAcceptWithDetails: (details) => true,
+      // Когда задачу отпустили в эту колонку
+      onAcceptWithDetails: (details) {
+        final droppedTask = details.data;
+        // Меняем статус задачи, если он отличается от текущего статуса колонки
+        if (droppedTask.status != columnStatus || droppedTask.isCompleted != (columnStatus == 2)) {
+          onStatusChange(droppedTask.copyWith(
+            status: columnStatus,
+            isCompleted: columnStatus == 2,
+          ));
+        }
+      },
+      builder: (context, candidateData, rejectedData) {
+        // Если над колонкой сейчас тащат карточку, подсвечиваем её
+        final isHovering = candidateData.isNotEmpty;
+        
+        return Container(
+          width: 280,
+          margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          decoration: BoxDecoration(
+            color: isHovering ? bgColor.withOpacity(0.8) : bgColor,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isHovering ? Colors.indigo.withOpacity(0.5) : Colors.transparent,
+              width: 2,
             ),
           ),
-          Flexible(
-            child: ListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: columnTasks.length,
-              itemBuilder: (context, index) {
-                final task = columnTasks[index];
-                return _buildCard(context, task, columnStatus);
-              },
-            ),
-          ),
-          if (columnTasks.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(16.0),
-              child: Center(
-                child: Text('Пусто', style: TextStyle(color: Colors.grey)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(12.0),
+                child: Text(
+                  '$title (${columnTasks.length})',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
               ),
-            ),
-        ],
-      ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: columnTasks.length,
+                  itemBuilder: (context, index) {
+                    final task = columnTasks[index];
+                    return _buildDraggableCard(context, task, columnStatus);
+                  },
+                ),
+              ),
+              if (columnTasks.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(16.0),
+                  child: Center(
+                    child: Text('Пусто', style: TextStyle(color: Colors.grey)),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
-  Widget _buildCard(BuildContext context, Task task, int currentStatus) {
+  Widget _buildDraggableCard(BuildContext context, Task task, int currentStatus) {
+    return Draggable<Task>(
+      data: task,
+      // То, что будет "лететь" за мышкой
+      feedback: Material(
+        elevation: 4,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          width: 250, // Чуть уже, чем сама колонка, для красоты
+          padding: const EdgeInsets.all(12.0),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(task.title, style: const TextStyle(fontWeight: FontWeight.w500)),
+              const SizedBox(height: 8),
+              Text('Категория: ${task.category}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            ],
+          ),
+        ),
+      ),
+      // Что остается на месте карточки, пока мы её тащим (полупрозрачное)
+      childWhenDragging: Opacity(
+        opacity: 0.3,
+        child: _buildCardContent(context, task, currentStatus),
+      ),
+      // Сама карточка
+      child: _buildCardContent(context, task, currentStatus),
+    );
+  }
+
+  Widget _buildCardContent(BuildContext context, Task task, int currentStatus) {
     final isOverdue = task.dueDate != null && task.dueDate!.isBefore(DateTime.now()) && !task.isCompleted;
 
     return Card(
@@ -86,8 +139,8 @@ class KanbanBoard extends StatelessWidget {
       elevation: 2,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       child: InkWell(
+        // Оставим клик как альтернативу: 0 -> 1 -> 2 -> 0
         onTap: () {
-          // По клику меняем статус: 0 -> 1 -> 2 -> 0
           int newStatus = (currentStatus + 1) % 3;
           onStatusChange(task.copyWith(status: newStatus, isCompleted: newStatus == 2));
         },

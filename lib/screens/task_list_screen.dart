@@ -3,7 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/db_helper.dart';
 import '../models/task.dart';
-import '../widgets/kanban_board.dart'; // Импортируем доску
+import '../widgets/kanban_board.dart';
 
 class TaskListScreen extends StatefulWidget {
   const TaskListScreen({super.key});
@@ -16,7 +16,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
   final DbHelper _db = DbHelper.instance;
   List<Task> _tasks = [];
   bool _isLoading = true;
-  bool _isKanbanView = false; // Переключатель вида: false - Список, true - Канбан
+  bool _isKanbanView = false;
 
   final List<String> _categories = ['Работа', 'Дом', 'Учёба', 'Общее'];
   String _currentFilter = 'Все';
@@ -38,10 +38,14 @@ class _TaskListScreenState extends State<TaskListScreen> {
     });
   }
 
-  // Добавление задачи (оставил как было, с user_id)
   Future<void> _addTask(String title, DateTime? dueDate, String category) async {
     if (title.trim().isEmpty) return;
-    final newTask = Task(title: title.trim(), dueDate: dueDate, category: category);
+    final newTask = Task(
+      title: title.trim(),
+      dueDate: dueDate,
+      category: category,
+      status: 0,
+    );
 
     await _db.insertTask(newTask);
 
@@ -52,6 +56,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
         'due_date': newTask.dueDate?.toIso8601String(),
         'category': newTask.category,
         'user_id': Supabase.instance.client.auth.currentUser!.id,
+        'status': newTask.status,
       });
     } catch (e) {
       if (mounted) {
@@ -63,15 +68,19 @@ class _TaskListScreenState extends State<TaskListScreen> {
     _loadTasks();
   }
 
-  // Изменение статуса задачи (для Канбана)
   Future<void> _updateTaskStatus(Task updatedTask) async {
     await _db.updateTask(updatedTask);
     
     try {
       await Supabase.instance.client
           .from('tasks')
-          .update({'is_completed': updatedTask.isCompleted})
-          .eq('title', updatedTask.title);
+          .update({
+            'is_completed': updatedTask.isCompleted,
+            'status': updatedTask.status,
+          })
+          .eq('title', updatedTask.title)
+          // ДОБАВЛЯЕМ ПРОВЕРКУ: обновляем только СВОИ задачи!
+          .eq('user_id', Supabase.instance.client.auth.currentUser!.id);
     } catch (e) {
       debugPrint('Ошибка синхронизации статуса: $e');
     }
@@ -80,7 +89,10 @@ class _TaskListScreenState extends State<TaskListScreen> {
   }
 
   Future<void> _toggleTask(Task task) async {
-    final updated = task.copyWith(isCompleted: !task.isCompleted);
+    final updated = task.copyWith(
+      isCompleted: !task.isCompleted,
+      status: !task.isCompleted ? 2 : 0,
+    );
     await _updateTaskStatus(updated);
   }
 
@@ -89,7 +101,12 @@ class _TaskListScreenState extends State<TaskListScreen> {
     await _db.deleteTask(task.id!);
     
     try {
-      await Supabase.instance.client.from('tasks').delete().eq('title', task.title);
+      await Supabase.instance.client
+          .from('tasks')
+          .delete()
+          .eq('title', task.title)
+          // ДОБАВЛЯЕМ ПРОВЕРКУ: удаляем только СВОИ задачи!
+          .eq('user_id', Supabase.instance.client.auth.currentUser!.id);
     } catch (e) {
       debugPrint('Ошибка удаления из облака: $e');
     }
@@ -186,7 +203,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
         centerTitle: true,
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
-          // Кнопка переключения вида
           IconButton(
             icon: Icon(_isKanbanView ? Icons.view_list : Icons.view_kanban),
             tooltip: _isKanbanView ? 'Показать списком' : 'Показать канбаном',
@@ -215,6 +231,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                       isCompleted: row['is_completed'] ?? false,
                       dueDate: row['due_date'] != null ? DateTime.parse(row['due_date']) : null,
                       category: row['category'] ?? 'Общее',
+                      status: row['status'] ?? 0,
                     ));
                     addedCount++;
                   }
@@ -268,7 +285,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
           ),
         ),
       ),
-      // Здесь переключаем вид
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _isKanbanView
