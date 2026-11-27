@@ -34,12 +34,9 @@ class KanbanBoard extends StatelessWidget {
 
   Widget _buildColumn(BuildContext context, String title, Color bgColor, List<Task> columnTasks, int columnStatus) {
     return DragTarget<Task>(
-      // Разрешаем принимать любые задачи
       onWillAcceptWithDetails: (details) => true,
-      // Когда задачу отпустили в эту колонку
       onAcceptWithDetails: (details) {
         final droppedTask = details.data;
-        // Меняем статус задачи, если он отличается от текущего статуса колонки
         if (droppedTask.status != columnStatus || droppedTask.isCompleted != (columnStatus == 2)) {
           onStatusChange(droppedTask.copyWith(
             status: columnStatus,
@@ -48,7 +45,6 @@ class KanbanBoard extends StatelessWidget {
         }
       },
       builder: (context, candidateData, rejectedData) {
-        // Если над колонкой сейчас тащат карточку, подсвечиваем её
         final isHovering = candidateData.isNotEmpty;
         
         return Container(
@@ -100,33 +96,32 @@ class KanbanBoard extends StatelessWidget {
   Widget _buildDraggableCard(BuildContext context, Task task, int currentStatus) {
     return Draggable<Task>(
       data: task,
-      // То, что будет "лететь" за мышкой
       feedback: Material(
         elevation: 4,
         borderRadius: BorderRadius.circular(8),
         child: Container(
-          width: 250, // Чуть уже, чем сама колонка, для красоты
+          width: 250,
           padding: const EdgeInsets.all(12.0),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: Theme.of(context).cardColor,
             borderRadius: BorderRadius.circular(8),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(task.title, style: const TextStyle(fontWeight: FontWeight.w500)),
-              const SizedBox(height: 8),
-              Text('Категория: ${task.category}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              if (task.category.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text('Категория: ${task.category}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              ]
             ],
           ),
         ),
       ),
-      // Что остается на месте карточки, пока мы её тащим (полупрозрачное)
       childWhenDragging: Opacity(
         opacity: 0.3,
         child: _buildCardContent(context, task, currentStatus),
       ),
-      // Сама карточка
       child: _buildCardContent(context, task, currentStatus),
     );
   }
@@ -139,7 +134,6 @@ class KanbanBoard extends StatelessWidget {
       elevation: 2,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       child: InkWell(
-        // Оставим клик как альтернативу: 0 -> 1 -> 2 -> 0
         onTap: () {
           int newStatus = (currentStatus + 1) % 3;
           onStatusChange(task.copyWith(status: newStatus, isCompleted: newStatus == 2));
@@ -158,17 +152,22 @@ class KanbanBoard extends StatelessWidget {
                   color: task.isCompleted ? Colors.grey : null,
                 ),
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Icon(Icons.folder, size: 14, color: Colors.grey.shade600),
-                  const SizedBox(width: 4),
-                  Text(
-                    task.category,
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                  ),
-                ],
-              ),
+              
+              // Показываем категорию только если она есть
+              if (task.category.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Icon(Icons.folder, size: 14, color: Colors.grey.shade600),
+                    const SizedBox(width: 4),
+                    Text(
+                      task.category,
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    ),
+                  ],
+                ),
+              ],
+              
               if (task.dueDate != null) ...[
                 const SizedBox(height: 4),
                 Row(

@@ -18,13 +18,21 @@ class _TaskListScreenState extends State<TaskListScreen> {
   bool _isLoading = true;
   bool _isKanbanView = false;
 
-  final List<String> _categories = ['Работа', 'Дом', 'Учёба', 'Общее'];
+  List<String> _categories = [];
   String _currentFilter = 'Все';
 
   @override
   void initState() {
     super.initState();
+    _loadCategories();
     _loadTasks();
+  }
+
+  Future<void> _loadCategories() async {
+    final cats = await _db.getAllCategories();
+    setState(() {
+      _categories = cats;
+    });
   }
 
   Future<void> _loadTasks() async {
@@ -36,6 +44,100 @@ class _TaskListScreenState extends State<TaskListScreen> {
       _tasks = tasks;
       _isLoading = false;
     });
+  }
+
+  void _showManageCategoriesDialog() {
+    final catController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setStateDialog) {
+            return AlertDialog(
+              title: const Text('Мои категории'),
+              content: SizedBox(
+                width: 300,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: catController,
+                            decoration: const InputDecoration(
+                              hintText: 'Новая категория',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle, color: Colors.indigo),
+                          onPressed: () async {
+                            final name = catController.text.trim();
+                            if (name.isNotEmpty) {
+                              await _db.insertCategory(name);
+                              try {
+                                await Supabase.instance.client.from('categories').insert({
+                                  'name': name,
+                                  'user_id': Supabase.instance.client.auth.currentUser!.id,
+                                });
+                              } catch (e) {}
+                              
+                              catController.clear();
+                              _loadCategories();
+                              setStateDialog(() {});
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const Divider(),
+                    Expanded(
+                      child: _categories.isEmpty
+                          ? const Center(child: Text('Нет категорий'))
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: _categories.length,
+                              itemBuilder: (context, index) {
+                                final cat = _categories[index];
+                                return ListTile(
+                                  title: Text(cat),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.delete, color: Colors.red),
+                                    onPressed: () async {
+                                      await _db.deleteCategory(cat);
+                                      try {
+                                        await Supabase.instance.client
+                                            .from('categories')
+                                            .delete()
+                                            .eq('name', cat)
+                                            .eq('user_id', Supabase.instance.client.auth.currentUser!.id);
+                                      } catch (e) {}
+                                      
+                                      _loadCategories();
+                                      setStateDialog(() {});
+                                    },
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Закрыть'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _addTask(String title, DateTime? dueDate, String category) async {
@@ -70,7 +172,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
 
   Future<void> _updateTaskStatus(Task updatedTask) async {
     await _db.updateTask(updatedTask);
-    
     try {
       await Supabase.instance.client
           .from('tasks')
@@ -79,12 +180,8 @@ class _TaskListScreenState extends State<TaskListScreen> {
             'status': updatedTask.status,
           })
           .eq('title', updatedTask.title)
-          // ДОБАВЛЯЕМ ПРОВЕРКУ: обновляем только СВОИ задачи!
           .eq('user_id', Supabase.instance.client.auth.currentUser!.id);
-    } catch (e) {
-      debugPrint('Ошибка синхронизации статуса: $e');
-    }
-    
+    } catch (e) {}
     _loadTasks();
   }
 
@@ -99,25 +196,21 @@ class _TaskListScreenState extends State<TaskListScreen> {
   Future<void> _deleteTask(Task task) async {
     if (task.id == null) return;
     await _db.deleteTask(task.id!);
-    
     try {
       await Supabase.instance.client
           .from('tasks')
           .delete()
           .eq('title', task.title)
-          // ДОБАВЛЯЕМ ПРОВЕРКУ: удаляем только СВОИ задачи!
           .eq('user_id', Supabase.instance.client.auth.currentUser!.id);
-    } catch (e) {
-      debugPrint('Ошибка удаления из облака: $e');
-    }
-    
+    } catch (e) {}
     setState(() => _tasks.removeWhere((t) => t.id == task.id));
   }
 
   void _showAddDialog() {
     final controller = TextEditingController();
     DateTime? selectedDate;
-    String selectedCategory = _categories.first;
+    // По умолчанию — пустая категория
+    String selectedCategory = '';
 
     showDialog(
       context: context,
@@ -161,12 +254,18 @@ class _TaskListScreenState extends State<TaskListScreen> {
                       labelText: 'Категория',
                       border: OutlineInputBorder(),
                     ),
-                    items: _categories.map((String value) {
-                      return DropdownMenuItem<String>(
-                        value: value,
-                        child: Text(value),
-                      );
-                    }).toList(),
+                    items: [
+                      const DropdownMenuItem<String>(
+                        value: '',
+                        child: Text('Без категории', style: TextStyle(color: Colors.grey)),
+                      ),
+                      ..._categories.map((String value) {
+                        return DropdownMenuItem<String>(
+                          value: value,
+                          child: Text(value),
+                        );
+                      }),
+                    ],
                     onChanged: (newValue) {
                       if (newValue != null) {
                         setStateDialog(() => selectedCategory = newValue);
@@ -204,17 +303,18 @@ class _TaskListScreenState extends State<TaskListScreen> {
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
           IconButton(
+            icon: const Icon(Icons.category),
+            tooltip: 'Управление категориями',
+            onPressed: _showManageCategoriesDialog,
+          ),
+          IconButton(
             icon: Icon(_isKanbanView ? Icons.view_list : Icons.view_kanban),
-            tooltip: _isKanbanView ? 'Показать списком' : 'Показать канбаном',
             onPressed: () {
-              setState(() {
-                _isKanbanView = !_isKanbanView;
-              });
+              setState(() => _isKanbanView = !_isKanbanView);
             },
           ),
           IconButton(
             icon: const Icon(Icons.cloud_sync),
-            tooltip: 'Синхронизировать',
             onPressed: () async {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Скачиваем данные...')),
@@ -230,7 +330,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                       title: row['title'],
                       isCompleted: row['is_completed'] ?? false,
                       dueDate: row['due_date'] != null ? DateTime.parse(row['due_date']) : null,
-                      category: row['category'] ?? 'Общее',
+                      category: row['category'] ?? '',
                       status: row['status'] ?? 0,
                     ));
                     addedCount++;
@@ -253,7 +353,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.logout),
-            tooltip: 'Выйти',
             onPressed: () async {
               await Supabase.instance.client.auth.signOut();
             },
@@ -334,19 +433,19 @@ class _TaskListScreenState extends State<TaskListScreen> {
                               title: Text(
                                 task.title,
                                 style: TextStyle(
-                                  decoration: task.isCompleted
-                                      ? TextDecoration.lineThrough
-                                      : null,
+                                  decoration: task.isCompleted ? TextDecoration.lineThrough : null,
                                   color: task.isCompleted ? Colors.grey : null,
                                 ),
                               ),
                               subtitle: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    'Категория: ${task.category}',
-                                    style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
-                                  ),
+                                  // Показываем категорию только если она есть
+                                  if (task.category.isNotEmpty)
+                                    Text(
+                                      'Категория: ${task.category}',
+                                      style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                                    ),
                                   if (task.dueDate != null)
                                     Text(
                                       'Дедлайн: ${DateFormat('dd.MM.yyyy').format(task.dueDate!)}',

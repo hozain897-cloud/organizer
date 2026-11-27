@@ -3,16 +3,15 @@ class Task {
   final String title;
   final bool isCompleted;
   final DateTime? dueDate;
-  final String category;
-  // Новое поле: статус (0 - В плане, 1 - В работе, 2 - Готово)
-  final int status; 
+  final String category; // Теперь может быть пустой
+  final int status;
 
   Task({
     this.id,
     required this.title,
     this.isCompleted = false,
     this.dueDate,
-    this.category = 'Общее',
+    this.category = '', // <-- По умолчанию пусто
     this.status = 0,
   });
 
@@ -33,7 +32,7 @@ class Task {
       title: map['title'] as String,
       isCompleted: (map['isCompleted'] as int) == 1,
       dueDate: map['dueDate'] != null ? DateTime.parse(map['dueDate'] as String) : null,
-      category: map['category'] as String? ?? 'Общее',
+      category: map['category'] as String? ?? '', // <-- Если null, то пусто
       status: map['status'] as int? ?? 0,
     );
   }
