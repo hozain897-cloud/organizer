@@ -3,7 +3,7 @@ import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../models/task.dart';
-import '../models/note.dart'; // Импортируем модель заметки
+import '../models/note.dart';
 
 class DbHelper {
   static final DbHelper instance = DbHelper._init();
@@ -26,27 +26,27 @@ class DbHelper {
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, fileName);
 
+    // Версия базы поднята до 5
     return await openDatabase(
       path, 
-      version: 4, // Увеличиваем версию до 4
+      version: 5, 
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
   }
 
   Future<void> _createDB(Database db, int version) async {
-    // Таблица задач (как была)
     await db.execute('''
       CREATE TABLE tasks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
         isCompleted INTEGER NOT NULL DEFAULT 0,
         dueDate TEXT,
-        category TEXT NOT NULL DEFAULT 'Общее'
+        category TEXT NOT NULL DEFAULT 'Общее',
+        status INTEGER NOT NULL DEFAULT 0
       )
     ''');
     
-    // Новая таблица заметок
     await db.execute('''
       CREATE TABLE notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,7 +65,6 @@ class DbHelper {
       await db.execute("ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT 'Общее'");
     }
     if (oldVersion < 4) {
-      // Создаем таблицу заметок, если её еще нет
       await db.execute('''
         CREATE TABLE IF NOT EXISTS notes (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,6 +73,10 @@ class DbHelper {
           createdAt TEXT NOT NULL
         )
       ''');
+    }
+    // Новая миграция: добавляем колонку status
+    if (oldVersion < 5) {
+      await db.execute('ALTER TABLE tasks ADD COLUMN status INTEGER NOT NULL DEFAULT 0');
     }
   }
 
