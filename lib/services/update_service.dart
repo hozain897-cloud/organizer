@@ -10,8 +10,11 @@ class UpdateService {
       // 1. Получаем текущую версию приложения
       final packageInfo = await PackageInfo.fromPlatform();
       final currentVersion = Version.parse(packageInfo.version);
+      
+      debugPrint('========== ПРОВЕРКА ОБНОВЛЕНИЙ ==========');
+      debugPrint('Текущая версия приложения: $currentVersion');
 
-      // 2. Получаем последнюю версию из Supabase (берем самую первую запись)
+      // 2. Получаем последнюю версию из Supabase
       final response = await Supabase.instance.client
           .from('app_versions')
           .select()
@@ -19,21 +22,32 @@ class UpdateService {
           .limit(1)
           .maybeSingle();
 
-      if (response == null) return; // Если таблица пуста
+      if (response == null) {
+        debugPrint('Таблица app_versions пуста. Нет данных для обновления.');
+        return;
+      }
 
-      final latestVersion = Version.parse(response['version']);
+      debugPrint('Ответ от Supabase: $response');
+      
+      final latestVersion = Version.parse(response['version'].toString());
       final downloadUrl = response['download_url'];
       final releaseNotes = response['release_notes'] ?? 'Нет описания обновлений';
 
+      debugPrint('Версия в облаке: $latestVersion');
+
       // 3. Сравниваем версии
       if (latestVersion > currentVersion) {
-        // Если есть новая версия, показываем диалоговое окно
+        debugPrint('ДОСТУПНО ОБНОВЛЕНИЕ! Показываем окно.');
         if (context.mounted) {
           _showUpdateDialog(context, latestVersion.toString(), releaseNotes, downloadUrl);
         }
+      } else {
+        debugPrint('Обновлений нет. Версии равны или текущая новее.');
       }
+      debugPrint('==========================================');
+      
     } catch (e) {
-      debugPrint('Ошибка проверки обновлений: $e');
+      debugPrint('ОШИБКА ПРОВЕРКИ ОБНОВЛЕНИЙ: $e');
     }
   }
 
@@ -41,7 +55,7 @@ class UpdateService {
       BuildContext context, String newVersion, String notes, String url) {
     showDialog(
       context: context,
-      barrierDismissible: false, // Пользователь должен сделать выбор
+      barrierDismissible: false,
       builder: (context) {
         return AlertDialog(
           title: Row(
