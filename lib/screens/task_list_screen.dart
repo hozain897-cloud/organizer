@@ -3,7 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/db_helper.dart';
 import '../models/task.dart';
-import '../models/employee.dart'; // <-- Импортируем модель сотрудника
+import '../models/employee.dart';
 import '../widgets/kanban_board.dart';
 
 class TaskListScreen extends StatefulWidget {
@@ -16,7 +16,7 @@ class TaskListScreen extends StatefulWidget {
 class _TaskListScreenState extends State<TaskListScreen> {
   final DbHelper _db = DbHelper.instance;
   List<Task> _tasks = [];
-  List<Employee> _employees = []; // <-- Список сотрудников для выбора
+  List<Employee> _employees = [];
   bool _isLoading = true;
   bool _isKanbanView = false;
 
@@ -27,7 +27,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
   void initState() {
     super.initState();
     _loadCategories();
-    _loadEmployees(); // Загружаем сотрудников при старте
+    _loadEmployees();
     _loadTasks();
   }
 
@@ -43,7 +43,11 @@ class _TaskListScreenState extends State<TaskListScreen> {
 
   Future<void> _loadTasks() async {
     setState(() => _isLoading = true);
-    final tasks = await _db.getAllTasks(categoryFilter: _currentFilter == 'Все' ? null : _currentFilter);
+    // ЗАПРАШИВАЕМ ТОЛЬКО ОБЫЧНЫЕ ЗАДАЧИ (isPlannerTask: false)
+    final tasks = await _db.getAllTasks(
+      categoryFilter: _currentFilter == 'Все' ? null : _currentFilter,
+      isPlannerTask: false,
+    );
     setState(() { _tasks = tasks; _isLoading = false; });
   }
 
@@ -108,13 +112,10 @@ class _TaskListScreenState extends State<TaskListScreen> {
     );
   }
 
-  // УНИВЕРСАЛЬНЫЙ ДИАЛОГ (ДОБАВЛЕНИЕ И РЕДАКТИРОВАНИЕ)
   void _showAddEditDialog([Task? taskToEdit]) {
     final titleController = TextEditingController(text: taskToEdit?.title ?? '');
     DateTime? selectedDate = taskToEdit?.dueDate;
     String selectedCategory = taskToEdit?.category ?? '';
-    
-    // Значение по умолчанию для ответственного
     String selectedAssignee = taskToEdit?.assignee ?? '';
 
     showDialog(
@@ -128,36 +129,17 @@ class _TaskListScreenState extends State<TaskListScreen> {
               children: [
                 TextField(controller: titleController, autofocus: true, decoration: const InputDecoration(hintText: 'Что нужно сделать?')),
                 const SizedBox(height: 16),
-                
-                // ВЫПАДАЮЩИЙ СПИСОК ОТВЕТСТВЕННЫХ
                 DropdownButtonFormField<String>(
                   initialValue: selectedAssignee.isNotEmpty && !_employees.any((e) => e.name == selectedAssignee) ? null : (selectedAssignee.isEmpty ? '' : selectedAssignee),
-                  decoration: const InputDecoration(
-                    labelText: 'Ответственный',
-                    prefixIcon: Icon(Icons.person_outline),
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(labelText: 'Ответственный', prefixIcon: Icon(Icons.person_outline), border: OutlineInputBorder()),
                   items: [
-                    const DropdownMenuItem<String>(
-                      value: '',
-                      child: Text('Не назначен', style: TextStyle(color: Colors.grey)),
-                    ),
-                    // Если сотрудника нет в списке (например, удалили), временно добавляем его, чтобы не было ошибки
+                    const DropdownMenuItem<String>(value: '', child: Text('Не назначен', style: TextStyle(color: Colors.grey))),
                     if (selectedAssignee.isNotEmpty && !_employees.any((e) => e.name == selectedAssignee))
                       DropdownMenuItem<String>(value: selectedAssignee, child: Text(selectedAssignee)),
-                    
-                    ..._employees.map((emp) => DropdownMenuItem<String>(
-                      value: emp.name,
-                      child: Text('${emp.name} (${emp.position})'),
-                    )),
+                    ..._employees.map((emp) => DropdownMenuItem<String>(value: emp.name, child: Text('${emp.name} (${emp.position})'))),
                   ],
-                  onChanged: (newValue) {
-                    if (newValue != null) {
-                      setStateDialog(() => selectedAssignee = newValue);
-                    }
-                  },
+                  onChanged: (newValue) { if (newValue != null) setStateDialog(() => selectedAssignee = newValue); },
                 ),
-                
                 const SizedBox(height: 16),
                 TextButton.icon(
                   icon: const Icon(Icons.calendar_today),
@@ -189,14 +171,14 @@ class _TaskListScreenState extends State<TaskListScreen> {
                 Navigator.pop(context);
 
                 if (taskToEdit == null) {
-                  // Создание
-                  final newTask = Task(title: title, dueDate: selectedDate, category: selectedCategory, assignee: selectedAssignee, status: 0);
+                  // Создание обычной задачи
+                  final newTask = Task(title: title, dueDate: selectedDate, category: selectedCategory, assignee: selectedAssignee, status: 0, isPlannerTask: false);
                   await _db.insertTask(newTask);
                   try {
                     await Supabase.instance.client.from('tasks').insert({
                       'title': newTask.title, 'is_completed': newTask.isCompleted, 'due_date': newTask.dueDate?.toIso8601String(),
                       'category': newTask.category, 'user_id': Supabase.instance.client.auth.currentUser!.id,
-                      'status': newTask.status, 'assignee': newTask.assignee,
+                      'status': newTask.status, 'assignee': newTask.assignee, 'is_planner_task': false,
                     });
                   } catch (e) { debugPrint('$e'); }
                 } else {
@@ -207,7 +189,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                     await Supabase.instance.client.from('tasks').update({
                       'title': updatedTask.title, 'due_date': updatedTask.dueDate?.toIso8601String(),
                       'category': updatedTask.category, 'assignee': updatedTask.assignee,
-                    }).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); 
+                    }).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
                   } catch (e) { debugPrint('$e'); }
                 }
                 _loadTasks();
@@ -259,7 +241,12 @@ class _TaskListScreenState extends State<TaskListScreen> {
                 for (var row in cloudData) {
                   final localTasks = await _db.getAllTasks();
                   if (!localTasks.any((t) => t.title == row['title'])) {
-                    await _db.insertTask(Task(title: row['title'], isCompleted: row['is_completed'] ?? false, dueDate: row['due_date'] != null ? DateTime.parse(row['due_date']) : null, category: row['category'] ?? '', status: row['status'] ?? 0, assignee: row['assignee'] ?? ''));
+                    await _db.insertTask(Task(
+                      title: row['title'], isCompleted: row['is_completed'] ?? false, 
+                      dueDate: row['due_date'] != null ? DateTime.parse(row['due_date']) : null, 
+                      category: row['category'] ?? '', status: row['status'] ?? 0, 
+                      assignee: row['assignee'] ?? '', isPlannerTask: row['is_planner_task'] ?? false
+                    ));
                     addedCount++;
                   }
                 }
@@ -280,8 +267,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: ChoiceChip(
-                    label: Text(cat),
-                    selected: _currentFilter == cat,
+                    label: Text(cat), selected: _currentFilter == cat,
                     onSelected: (selected) { if (selected) { setState(() => _currentFilter = cat); _loadTasks(); } },
                   ),
                 );
@@ -319,10 +305,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                               title: Row(
                                 children: [
                                   Expanded(child: Text(task.title, style: TextStyle(decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey : null))),
-                                  IconButton(
-                                    icon: const Icon(Icons.edit, size: 20, color: Colors.grey),
-                                    onPressed: () => _showAddEditDialog(task),
-                                  ),
+                                  IconButton(icon: const Icon(Icons.edit, size: 20, color: Colors.grey), onPressed: () => _showAddEditDialog(task)),
                                 ],
                               ),
                               subtitle: Column(

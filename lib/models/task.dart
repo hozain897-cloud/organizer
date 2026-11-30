@@ -5,7 +5,8 @@ class Task {
   final DateTime? dueDate;
   final String category;
   final int status;
-  final String assignee; // Поле ответственного
+  final String assignee;
+  final bool isPlannerTask; // <-- Новое поле
 
   Task({
     this.id,
@@ -15,6 +16,7 @@ class Task {
     this.category = '',
     this.status = 0,
     this.assignee = '',
+    this.isPlannerTask = false, // По умолчанию обычная задача
   });
 
   Map<String, dynamic> toMap() {
@@ -26,6 +28,7 @@ class Task {
       'category': category,
       'status': status,
       'assignee': assignee,
+      'isPlannerTask': isPlannerTask ? 1 : 0,
     };
   }
 
@@ -38,6 +41,7 @@ class Task {
       category: map['category'] as String? ?? '',
       status: map['status'] as int? ?? 0,
       assignee: map['assignee'] as String? ?? '',
+      isPlannerTask: (map['isPlannerTask'] as int?) == 1, // <-- Читаем из базы
     );
   }
 
@@ -49,6 +53,7 @@ class Task {
     String? category,
     int? status,
     String? assignee,
+    bool? isPlannerTask,
   }) {
     return Task(
       id: id ?? this.id,
@@ -58,6 +63,7 @@ class Task {
       category: category ?? this.category,
       status: status ?? this.status,
       assignee: assignee ?? this.assignee,
+      isPlannerTask: isPlannerTask ?? this.isPlannerTask,
     );
   }
 }

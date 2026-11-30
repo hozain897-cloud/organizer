@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'task_list_screen.dart';
-import 'note_list_screen.dart';
+import 'daily_tasks_screen.dart'; // <-- Импортируем новый экран
 import 'settings_screen.dart';
-import 'team_screen.dart'; // Импортируем
+import 'team_screen.dart';
 import '../services/update_service.dart';
 
 class MainScreen extends StatefulWidget {
@@ -16,10 +16,10 @@ class _MainScreenState extends State<MainScreen> {
   int _currentIndex = 0;
 
   final List<Widget> _screens = const [
-    TaskListScreen(),
-    NoteListScreen(),
-    TeamScreen(), // Новая вкладка
-    SettingsScreen(),
+    TaskListScreen(),      // 0
+    DailyTasksScreen(),    // 1 (Вместо заметок)
+    TeamScreen(),          // 2
+    SettingsScreen(),      // 3
   ];
 
   @override
@@ -40,10 +40,26 @@ class _MainScreenState extends State<MainScreen> {
           setState(() => _currentIndex = index);
         },
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.check_circle_outline), selectedIcon: Icon(Icons.check_circle), label: 'Задачи'),
-          NavigationDestination(icon: Icon(Icons.note_outlined), selectedIcon: Icon(Icons.note), label: 'Заметки'),
-          NavigationDestination(icon: Icon(Icons.group_outlined), selectedIcon: Icon(Icons.group), label: 'Команда'), // Новая кнопка
-          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Настройки'),
+          NavigationDestination(
+            icon: Icon(Icons.check_circle_outline),
+            selectedIcon: Icon(Icons.check_circle),
+            label: 'Задачи',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.calendar_view_week_outlined),
+            selectedIcon: Icon(Icons.calendar_view_week),
+            label: 'Планер', // <-- Новая вкладка
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.group_outlined),
+            selectedIcon: Icon(Icons.group),
+            label: 'Команда',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
+            label: 'Настройки',
+          ),
         ],
       ),
     );
