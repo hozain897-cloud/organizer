@@ -5,16 +5,18 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:version/version.dart';
 
 class UpdateService {
-  static Future<void> checkForUpdates(BuildContext context) async {
+  // Добавлен параметр showNoUpdateMessage (по умолчанию false для автопроверки при запуске)
+  static Future<void> checkForUpdates(BuildContext context, {bool showNoUpdateMessage = false}) async {
+    if (showNoUpdateMessage && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Проверяем обновления...'), duration: Duration(seconds: 2)),
+      );
+    }
+
     try {
-      // 1. Получаем текущую версию приложения
       final packageInfo = await PackageInfo.fromPlatform();
       final currentVersion = Version.parse(packageInfo.version);
       
-      debugPrint('========== ПРОВЕРКА ОБНОВЛЕНИЙ ==========');
-      debugPrint('Текущая версия приложения: $currentVersion');
-
-      // 2. Получаем последнюю версию из Supabase
       final response = await Supabase.instance.client
           .from('app_versions')
           .select()
@@ -22,32 +24,31 @@ class UpdateService {
           .limit(1)
           .maybeSingle();
 
-      if (response == null) {
-        debugPrint('Таблица app_versions пуста. Нет данных для обновления.');
-        return;
-      }
+      if (response == null) return;
 
-      debugPrint('Ответ от Supabase: $response');
-      
-      final latestVersion = Version.parse(response['version'].toString());
+      final latestVersion = Version.parse(response['version']);
       final downloadUrl = response['download_url'];
       final releaseNotes = response['release_notes'] ?? 'Нет описания обновлений';
 
-      debugPrint('Версия в облаке: $latestVersion');
-
-      // 3. Сравниваем версии
       if (latestVersion > currentVersion) {
-        debugPrint('ДОСТУПНО ОБНОВЛЕНИЕ! Показываем окно.');
         if (context.mounted) {
           _showUpdateDialog(context, latestVersion.toString(), releaseNotes, downloadUrl);
         }
       } else {
-        debugPrint('Обновлений нет. Версии равны или текущая новее.');
+        // Если обновлений нет и мы нажали кнопку вручную
+        if (showNoUpdateMessage && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('У вас установлена последняя версия!')),
+          );
+        }
       }
-      debugPrint('==========================================');
-      
     } catch (e) {
-      debugPrint('ОШИБКА ПРОВЕРКИ ОБНОВЛЕНИЙ: $e');
+      debugPrint('Ошибка проверки обновлений: $e');
+      if (showNoUpdateMessage && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка проверки: $e')),
+        );
+      }
     }
   }
 

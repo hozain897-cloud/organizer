@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
+import '../services/update_service.dart';
 
-// Создаем глобальные переменные для настроек, чтобы они были доступны везде
 final ValueNotifier<ThemeMode> themeNotifier = ValueNotifier(ThemeMode.system);
 final ValueNotifier<Color> colorNotifier = ValueNotifier(Colors.indigo);
 
@@ -12,7 +12,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  // Список доступных цветов
   final List<Color> _colors = [
     Colors.indigo,
     Colors.blue,
@@ -119,11 +118,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const Divider(),
+          const Padding(
+            padding: EdgeInsets.all(16.0),
+            child: Text(
+              'О приложении',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+          ),
+          // --- НОВАЯ КНОПКА ПРОВЕРКИ ОБНОВЛЕНИЙ ---
+          ListTile(
+            leading: const Icon(Icons.system_update, color: Colors.green),
+            title: const Text('Проверить обновления'),
+            subtitle: const Text('Узнать, вышла ли новая версия'),
+            onTap: () {
+              // Вызываем сервис с параметром true, чтобы показать сообщение, если версия актуальна
+              UpdateService.checkForUpdates(context, showNoUpdateMessage: true);
+            },
+          ),
           ListTile(
             leading: const Icon(Icons.info_outline),
-            title: const Text('О приложении'),
-            subtitle: const Text('Версия 1.0.0 (Projecto Clone)'),
-            onTap: () {},
+            title: const Text('Версия приложения'),
+            subtitle: const Text('1.0.0 (Projecto Clone)'),
           ),
         ],
       ),
