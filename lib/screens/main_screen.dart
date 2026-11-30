@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import 'task_list_screen.dart';
 import 'note_list_screen.dart';
 import 'settings_screen.dart';
-import '../services/update_service.dart'; // Импортируем сервис
+import 'team_screen.dart'; // Импортируем
+import '../services/update_service.dart';
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -17,18 +18,15 @@ class _MainScreenState extends State<MainScreen> {
   final List<Widget> _screens = const [
     TaskListScreen(),
     NoteListScreen(),
+    TeamScreen(), // Новая вкладка
     SettingsScreen(),
   ];
 
   @override
   void initState() {
     super.initState();
-    // Проверяем обновления через 1 секунду после открытия экрана, 
-    // чтобы не мешать загрузке интерфейса
     Future.delayed(const Duration(seconds: 1), () {
-      if (mounted) {
-        UpdateService.checkForUpdates(context);
-      }
+      if (mounted) UpdateService.checkForUpdates(context);
     });
   }
 
@@ -42,21 +40,10 @@ class _MainScreenState extends State<MainScreen> {
           setState(() => _currentIndex = index);
         },
         destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.check_circle_outline),
-            selectedIcon: Icon(Icons.check_circle),
-            label: 'Задачи',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.note_outlined),
-            selectedIcon: Icon(Icons.note),
-            label: 'Заметки',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Настройки',
-          ),
+          NavigationDestination(icon: Icon(Icons.check_circle_outline), selectedIcon: Icon(Icons.check_circle), label: 'Задачи'),
+          NavigationDestination(icon: Icon(Icons.note_outlined), selectedIcon: Icon(Icons.note), label: 'Заметки'),
+          NavigationDestination(icon: Icon(Icons.group_outlined), selectedIcon: Icon(Icons.group), label: 'Команда'), // Новая кнопка
+          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Настройки'),
         ],
       ),
     );

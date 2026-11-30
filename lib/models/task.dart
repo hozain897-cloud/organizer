@@ -3,16 +3,18 @@ class Task {
   final String title;
   final bool isCompleted;
   final DateTime? dueDate;
-  final String category; // Теперь может быть пустой
+  final String category;
   final int status;
+  final String assignee; // Поле ответственного
 
   Task({
     this.id,
     required this.title,
     this.isCompleted = false,
     this.dueDate,
-    this.category = '', // <-- По умолчанию пусто
+    this.category = '',
     this.status = 0,
+    this.assignee = '',
   });
 
   Map<String, dynamic> toMap() {
@@ -23,6 +25,7 @@ class Task {
       'dueDate': dueDate?.toIso8601String(),
       'category': category,
       'status': status,
+      'assignee': assignee,
     };
   }
 
@@ -32,8 +35,9 @@ class Task {
       title: map['title'] as String,
       isCompleted: (map['isCompleted'] as int) == 1,
       dueDate: map['dueDate'] != null ? DateTime.parse(map['dueDate'] as String) : null,
-      category: map['category'] as String? ?? '', // <-- Если null, то пусто
+      category: map['category'] as String? ?? '',
       status: map['status'] as int? ?? 0,
+      assignee: map['assignee'] as String? ?? '',
     );
   }
 
@@ -44,6 +48,7 @@ class Task {
     DateTime? dueDate,
     String? category,
     int? status,
+    String? assignee,
   }) {
     return Task(
       id: id ?? this.id,
@@ -52,6 +57,7 @@ class Task {
       dueDate: dueDate ?? this.dueDate,
       category: category ?? this.category,
       status: status ?? this.status,
+      assignee: assignee ?? this.assignee,
     );
   }
 }
