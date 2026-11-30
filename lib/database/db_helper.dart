@@ -6,6 +6,7 @@ import '../models/task.dart';
 import '../models/note.dart';
 import '../models/department.dart';
 import '../models/employee.dart';
+import '../models/subtask.dart'; // <-- Импортируем подзадачи
 
 class DbHelper {
   static final DbHelper instance = DbHelper._init();
@@ -26,7 +27,7 @@ class DbHelper {
     }
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, fileName);
-    return await openDatabase(path, version: 11, onCreate: _createDB, onUpgrade: _upgradeDB);
+    return await openDatabase(path, version: 12, onCreate: _createDB, onUpgrade: _upgradeDB);
   }
 
   Future<void> _createDB(Database db, int version) async {
@@ -35,6 +36,9 @@ class DbHelper {
     await db.execute('''CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)''');
     await db.execute('''CREATE TABLE departments (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)''');
     await db.execute('''CREATE TABLE employees (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, position TEXT NOT NULL DEFAULT '', department_id INTEGER)''');
+    
+    // НОВОЕ: Таблица подзадач
+    await db.execute('''CREATE TABLE subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, title TEXT NOT NULL, is_completed INTEGER NOT NULL DEFAULT 0)''');
 
     await db.insert('categories', {'name': 'Работа'});
     await db.insert('categories', {'name': 'Дом'});
@@ -63,34 +67,50 @@ class DbHelper {
     if (oldVersion < 11) {
       await db.execute("ALTER TABLE tasks ADD COLUMN isPlannerTask INTEGER NOT NULL DEFAULT 0");
     }
+    if (oldVersion < 12) {
+      await db.execute('''CREATE TABLE IF NOT EXISTS subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, title TEXT NOT NULL, is_completed INTEGER NOT NULL DEFAULT 0)''');
+    }
   }
 
+  // --- ЗАДАЧИ ---
   Future<Task> insertTask(Task task) async { final db = await database; final id = await db.insert('tasks', task.toMap()); return task.copyWith(id: id); }
-  
-  // ОБНОВЛЕНО: Добавлен фильтр isPlannerTask
   Future<List<Task>> getAllTasks({String? categoryFilter, bool? isPlannerTask}) async {
     final db = await database;
     List<String> whereParts = [];
     List<dynamic> whereArgs = [];
-
-    if (categoryFilter != null && categoryFilter != 'Все') {
-      whereParts.add('category = ?');
-      whereArgs.add(categoryFilter);
-    }
-    if (isPlannerTask != null) {
-      whereParts.add('isPlannerTask = ?');
-      whereArgs.add(isPlannerTask ? 1 : 0);
-    }
-
+    if (categoryFilter != null && categoryFilter != 'Все') { whereParts.add('category = ?'); whereArgs.add(categoryFilter); }
+    if (isPlannerTask != null) { whereParts.add('isPlannerTask = ?'); whereArgs.add(isPlannerTask ? 1 : 0); }
     String? where = whereParts.isNotEmpty ? whereParts.join(' AND ') : null;
-
     final result = await db.query('tasks', where: where, whereArgs: whereArgs.isNotEmpty ? whereArgs : null, orderBy: 'isCompleted ASC, dueDate ASC, id DESC');
     return result.map((map) => Task.fromMap(map)).toList();
   }
-
   Future<int> updateTask(Task task) async { final db = await database; return db.update('tasks', task.toMap(), where: 'id = ?', whereArgs: [task.id]); }
   Future<int> deleteTask(int id) async { final db = await database; return db.delete('tasks', where: 'id = ?', whereArgs: [id]); }
 
+  // --- ПОДЗАДАЧИ (НОВОЕ) ---
+  Future<List<Subtask>> getSubtasksForTask(int taskId) async {
+    final db = await database;
+    final result = await db.query('subtasks', where: 'task_id = ?', whereArgs: [taskId], orderBy: 'id ASC');
+    return result.map((map) => Subtask.fromMap(map)).toList();
+  }
+
+  Future<Subtask> insertSubtask(Subtask subtask) async {
+    final db = await database;
+    final id = await db.insert('subtasks', subtask.toMap());
+    return subtask.copyWith(id: id);
+  }
+
+  Future<int> updateSubtask(Subtask subtask) async {
+    final db = await database;
+    return db.update('subtasks', subtask.toMap(), where: 'id = ?', whereArgs: [subtask.id]);
+  }
+
+  Future<int> deleteSubtask(int id) async {
+    final db = await database;
+    return db.delete('subtasks', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // --- ОСТАЛЬНЫЕ МЕТОДЫ (Заметки, Категории, Команда) ---
   Future<Note> insertNote(Note note) async { final db = await database; final id = await db.insert('notes', note.toMap()); return Note(id: id, title: note.title, content: note.content, createdAt: note.createdAt); }
   Future<List<Note>> getAllNotes() async { final db = await database; final result = await db.query('notes', orderBy: 'createdAt DESC'); return result.map((map) => Note.fromMap(map)).toList(); }
   Future<int> deleteNote(int id) async { final db = await database; return db.delete('notes', where: 'id = ?', whereArgs: [id]); }
