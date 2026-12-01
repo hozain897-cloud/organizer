@@ -5,6 +5,7 @@ import '../database/db_helper.dart';
 import '../models/task.dart';
 import '../models/employee.dart';
 import '../widgets/kanban_board.dart';
+import 'task_details_screen.dart'; // <-- Импорт нового экрана
 
 class TaskListScreen extends StatefulWidget {
   const TaskListScreen({super.key});
@@ -298,15 +299,25 @@ class _TaskListScreenState extends State<TaskListScreen> {
                             margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                             elevation: 1,
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            child: CheckboxListTile(
-                              tileColor: isOverdue ? Colors.red.shade100.withOpacity(0.5) : null,
-                              activeColor: isOverdue ? Colors.red : null,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                              title: Row(
-                                children: [
-                                  Expanded(child: Text(task.title, style: TextStyle(decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey : null))),
-                                  IconButton(icon: const Icon(Icons.edit, size: 20, color: Colors.grey), onPressed: () => _showAddEditDialog(task)),
-                                ],
+                            // ЗАМЕНИЛИ CheckboxListTile на ListTile
+                            child: ListTile(
+                              leading: Checkbox(
+                                value: task.isCompleted,
+                                onChanged: (_) => _toggleTask(task),
+                              ),
+                              // ПЕРЕХОД НА ЭКРАН ДЕТАЛЕЙ
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (context) => TaskDetailsScreen(task: task)),
+                                ).then((_) => _loadTasks()); // Обновляем список при возвращении
+                              },
+                              title: Text(
+                                task.title, 
+                                style: TextStyle(
+                                  decoration: task.isCompleted ? TextDecoration.lineThrough : null, 
+                                  color: task.isCompleted ? Colors.grey : null
+                                )
                               ),
                               subtitle: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -316,8 +327,10 @@ class _TaskListScreenState extends State<TaskListScreen> {
                                   if (task.dueDate != null) Text('Дедлайн: ${DateFormat('dd.MM.yyyy').format(task.dueDate!)}', style: TextStyle(fontSize: 12, color: isOverdue ? Colors.red.shade900 : Colors.grey, fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal)),
                                 ],
                               ),
-                              value: task.isCompleted,
-                              onChanged: (_) => _toggleTask(task),
+                              trailing: IconButton(
+                                icon: const Icon(Icons.edit, size: 20, color: Colors.grey), 
+                                onPressed: () => _showAddEditDialog(task)
+                              ),
                             ),
                           ),
                         );
