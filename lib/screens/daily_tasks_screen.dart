@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/db_helper.dart';
 import '../models/task.dart';
+import 'day_tasks_screen.dart';
 
 class DailyTasksScreen extends StatefulWidget {
   const DailyTasksScreen({super.key});
@@ -18,15 +19,10 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   List<Task> _allTasks = [];
   bool _isLoading = true;
 
-  // Переменные для Месяца
   DateTime _focusedDay = DateTime.now();
   DateTime? _selectedDay;
-
-  // Переменные для Недели
   late DateTime _currentWeekStart;
   late List<DateTime> _weekDays;
-
-  // Переключатель видов (true = Месяц, false = Неделя)
   bool _isMonthView = true;
 
   @override
@@ -39,7 +35,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     _loadTasks();
   }
 
-  // --- РАБОТА С ПАМЯТЬЮ УСТРОЙСТВА ---
   Future<void> _loadViewPreference() async {
     final prefs = await SharedPreferences.getInstance();
     setState(() {
@@ -55,7 +50,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     await prefs.setBool('isMonthView', _isMonthView);
   }
 
-  // --- ЛОГИКА НЕДЕЛИ ---
   DateTime _getStartOfWeek(DateTime date) {
     final start = date.subtract(Duration(days: date.weekday - 1));
     return DateTime(start.year, start.month, start.day);
@@ -69,7 +63,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   void _previousWeek() => setState(() { _currentWeekStart = _currentWeekStart.subtract(const Duration(days: 7)); _updateWeekDays(); });
   void _goToCurrentWeek() => setState(() { _currentWeekStart = _getStartOfWeek(DateTime.now()); _updateWeekDays(); });
 
-  // --- ЗАГРУЗКА ДАННЫХ ---
   Future<void> _loadTasks() async {
     setState(() => _isLoading = true);
     final tasks = await _db.getAllTasks(isPlannerTask: true);
@@ -89,26 +82,24 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   }
 
   Future<void> _toggleTask(Task task) async {
-    final updated = task.copyWith(
-      isCompleted: !task.isCompleted,
-      status: !task.isCompleted ? 2 : 0,
-    );
+    final updated = task.copyWith(isCompleted: !task.isCompleted, status: !task.isCompleted ? 2 : 0);
     await _db.updateTask(updated);
     try {
-      await Supabase.instance.client.from('tasks').update({
-        'is_completed': updated.isCompleted,
-        'status': updated.status,
-      }).eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
+      await Supabase.instance.client.from('tasks').update({'is_completed': updated.isCompleted, 'status': updated.status}).eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
     } catch (e) {}
     _loadTasks();
   }
 
-  void _showAddTaskForDayDialog(DateTime day) {
+  // Метод для добавления задачи с общей кнопки
+  void _showQuickAddTaskDialog() {
+    // Если день не выбран, берем текущий фокус календаря
+    final targetDay = _selectedDay ?? _focusedDay;
+    
     final controller = TextEditingController();
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Задача на ${DateFormat('dd.MM.yyyy').format(day)}'),
+        title: Text('Задача на ${DateFormat('dd.MM.yyyy').format(targetDay)}'),
         content: TextField(
           controller: controller,
           autofocus: true,
@@ -122,7 +113,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
               if (title.isEmpty) return;
               Navigator.pop(context);
 
-              final newTask = Task(title: title, dueDate: day, status: 0, isPlannerTask: true);
+              final newTask = Task(title: title, dueDate: targetDay, status: 0, isPlannerTask: true);
               await _db.insertTask(newTask);
               
               try {
@@ -143,53 +134,55 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     );
   }
 
-  // --- ОТРИСОВКА ЯЧЕЙКИ ДЛЯ КАЛЕНДАРЯ (МЕСЯЦ) ---
+  void _openFullDayView(DateTime day) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => DayTasksScreen(day: day)),
+    ).then((_) => _loadTasks());
+  }
+
+  // --- ОТРИСОВКА ЯЧЕЙКИ (БЕЗ ПЛЮСИКА ВНУТРИ) ---
   Widget _buildCalendarCell(BuildContext context, DateTime day, List<Task> dayTasks, {required bool isToday, required bool isSelected}) {
-    return Container(
-      margin: const EdgeInsets.all(2.0),
-      decoration: BoxDecoration(
-        color: isSelected ? Colors.indigo.shade50 : (isToday ? Colors.indigo.shade50 : Colors.transparent),
-        border: Border.all(color: isSelected ? Colors.indigo : Colors.grey.shade300, width: isSelected ? 2 : 1),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(left: 4.0, top: 4.0),
-                child: Text(day.day.toString(), style: TextStyle(fontWeight: (isToday || isSelected) ? FontWeight.bold : FontWeight.normal, color: isSelected ? Colors.indigo : Colors.black87, fontSize: 12)),
-              ),
-              InkWell(
-                onTap: () => _showAddTaskForDayDialog(day),
-                child: const Padding(padding: EdgeInsets.only(right: 4.0, top: 2.0), child: Icon(Icons.add, size: 14, color: Colors.grey)),
-              ),
-            ],
-          ),
-          const Divider(height: 1, thickness: 1),
-          Expanded(
-            child: ListView.builder(
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: dayTasks.length > 2 ? 2 : dayTasks.length,
-              itemBuilder: (context, index) {
-                final task = dayTasks[index];
-                return InkWell(
-                  onTap: () => _toggleTask(task),
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-                    decoration: BoxDecoration(color: task.isCompleted ? Colors.grey.shade300 : Colors.blue.shade100, borderRadius: BorderRadius.circular(2)),
-                    child: Text(task.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 9, decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey.shade600 : Colors.black87)),
-                  ),
-                );
-              },
+    return GestureDetector(
+      onDoubleTap: () => _openFullDayView(day),
+      child: Container(
+        margin: const EdgeInsets.all(2.0),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.indigo.shade50 : (isToday ? Colors.indigo.shade50 : Colors.transparent),
+          border: Border.all(color: isSelected ? Colors.indigo : Colors.grey.shade300, width: isSelected ? 2 : 1),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 4.0, top: 4.0, right: 4.0),
+              child: Text(day.day.toString(), style: TextStyle(fontWeight: (isToday || isSelected) ? FontWeight.bold : FontWeight.normal, color: isSelected ? Colors.indigo : Colors.black87, fontSize: 12)),
             ),
-          ),
-          if (dayTasks.length > 2)
-            Padding(padding: const EdgeInsets.only(bottom: 2), child: Text('+${dayTasks.length - 2}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 9, color: Colors.grey, fontWeight: FontWeight.bold))),
-        ],
+            const Divider(height: 1, thickness: 1),
+            Expanded(
+              child: ListView.builder(
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: dayTasks.length > 2 ? 2 : dayTasks.length,
+                itemBuilder: (context, index) {
+                  final task = dayTasks[index];
+                  return InkWell(
+                    onTap: () => _toggleTask(task),
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+                      decoration: BoxDecoration(color: task.isCompleted ? Colors.grey.shade300 : Colors.blue.shade100, borderRadius: BorderRadius.circular(2)),
+                      child: Text(task.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 9, decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey.shade600 : Colors.black87)),
+                    ),
+                  );
+                },
+              ),
+            ),
+            // Оставляем только счетчик скрытых задач
+            if (dayTasks.length > 2)
+              Padding(padding: const EdgeInsets.only(bottom: 2), child: Text('+${dayTasks.length - 2}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 9, color: Colors.grey, fontWeight: FontWeight.bold))),
+          ],
+        ),
       ),
     );
   }
@@ -212,7 +205,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
                 ],
               ),
         actions: [
-          // КНОПКА ПЕРЕКЛЮЧЕНИЯ ВИДА
           IconButton(
             icon: Icon(_isMonthView ? Icons.view_week : Icons.calendar_view_month),
             tooltip: _isMonthView ? 'Вид: Неделя' : 'Вид: Месяц',
@@ -227,12 +219,16 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
           : _isMonthView
               ? _buildMonthView()
               : _buildWeekView(),
+      
+      // --- ЕДИНАЯ КНОПКА "+" КАК В ДРУГИХ ВКЛАДКАХ ---
+      floatingActionButton: FloatingActionButton(
+        onPressed: _showQuickAddTaskDialog,
+        child: const Icon(Icons.add),
+      ),
     );
   }
 
-  // --- ВИД: МЕСЯЦ ---
   Widget _buildMonthView() {
-    // Оборачиваем календарь в SingleChildScrollView, чтобы не было переполнения
     return SingleChildScrollView(
       child: TableCalendar<Task>(
         firstDay: DateTime.utc(2020, 1, 1),
@@ -240,7 +236,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
         focusedDay: _focusedDay,
         selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
         locale: 'ru_RU',
-        rowHeight: 85, // Уменьшили высоту ячейки, чтобы влезало больше
+        rowHeight: 90, 
         headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         calendarStyle: const CalendarStyle(outsideDaysVisible: false),
         calendarBuilders: CalendarBuilders(
@@ -256,7 +252,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     );
   }
 
-  // --- ВИД: НЕДЕЛЯ (Колонки) ---
   Widget _buildWeekView() {
     final dayNames = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
     return SingleChildScrollView(
@@ -311,14 +306,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
                             );
                           },
                         ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('Добавить', style: TextStyle(fontSize: 12)),
-                    onPressed: () => _showAddTaskForDayDialog(day),
-                  ),
                 ),
               ],
             ),
