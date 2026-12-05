@@ -3,7 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/db_helper.dart';
 import '../models/task.dart';
-import '../services/sync_service.dart'; // <-- Импорт синхронизации
+import '../services/sync_service.dart';
 
 class DayTasksScreen extends StatefulWidget {
   final DateTime day;
@@ -107,6 +107,75 @@ class _DayTasksScreenState extends State<DayTasksScreen> {
     );
   }
 
+  // НОВОЕ: Окно редактирования (для переноса на другой день)
+  void _showEditTaskDialog(Task task) {
+    final titleController = TextEditingController(text: task.title);
+    DateTime selectedDate = task.dueDate ?? widget.day;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setStateDialog) => AlertDialog(
+          title: const Text('Перенести задачу'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleController,
+                decoration: const InputDecoration(labelText: 'Название'),
+              ),
+              const SizedBox(height: 16),
+              TextButton.icon(
+                icon: const Icon(Icons.calendar_today),
+                label: Text('Дата: ${DateFormat('dd.MM.yyyy').format(selectedDate)}'),
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: selectedDate,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime(2030),
+                  );
+                  if (picked != null) {
+                    setStateDialog(() => selectedDate = picked);
+                  }
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Отмена')),
+            ElevatedButton(
+              onPressed: () async {
+                final title = titleController.text.trim();
+                if (title.isEmpty) return;
+                Navigator.pop(context);
+
+                final updatedTask = task.copyWith(title: title, dueDate: selectedDate);
+                await _db.updateTask(updatedTask);
+
+                final data = {
+                  'title': updatedTask.title,
+                  'due_date': updatedTask.dueDate?.toIso8601String(),
+                };
+
+                if (SyncService.instance.isOnline) {
+                  try {
+                    await Supabase.instance.client.from('tasks').update(data).eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
+                  } catch (e) { debugPrint('$e'); }
+                } else {
+                  await _db.addToSyncQueue('tasks', 'update', data, 'title', task.title);
+                }
+
+                _loadTasks(); // Перезагружаем, чтобы перенесенная задача исчезла с этого дня
+              },
+              child: const Text('Сохранить'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -125,7 +194,11 @@ class _DayTasksScreenState extends State<DayTasksScreen> {
                     final task = _tasks[index];
                     return Card(
                       margin: const EdgeInsets.symmetric(vertical: 4),
-                      child: CheckboxListTile(
+                      child: ListTile(
+                        leading: Checkbox(
+                          value: task.isCompleted,
+                          onChanged: (_) => _toggleTask(task),
+                        ),
                         title: Text(
                           task.title,
                           style: TextStyle(
@@ -137,8 +210,12 @@ class _DayTasksScreenState extends State<DayTasksScreen> {
                         subtitle: task.createdAt != null 
                             ? Text('Создано: ${DateFormat('dd.MM.yyyy HH:mm').format(task.createdAt!)}', style: const TextStyle(fontSize: 12, color: Colors.grey))
                             : null,
-                        value: task.isCompleted,
-                        onChanged: (_) => _toggleTask(task),
+                        // Добавили кнопку переноса/редактирования
+                        trailing: IconButton(
+                          icon: const Icon(Icons.edit, color: Colors.blueGrey),
+                          onPressed: () => _showEditTaskDialog(task),
+                        ),
+                        onTap: () => _showEditTaskDialog(task),
                       ),
                     );
                   },

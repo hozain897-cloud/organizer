@@ -1,7 +1,7 @@
 name: organizer
 description: "Personal organizer app"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.6+6
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -25,6 +25,8 @@ dependencies:
   connectivity_plus: ^6.0.0
   local_auth: ^2.3.0
   pattern_lock: ^2.0.0
+  image_picker: ^1.0.7
+  file_picker: ^8.0.0
 
 dev_dependencies:
   flutter_test:

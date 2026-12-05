@@ -18,222 +18,109 @@ class _TeamScreenState extends State<TeamScreen> {
   List<Employee> _employees = [];
   bool _isLoading = true;
 
-  StreamSubscription<List<Map<String, dynamic>>>? _departmentsSubscription;
-  StreamSubscription<List<Map<String, dynamic>>>? _employeesSubscription;
-
   @override
   void initState() {
     super.initState();
     _loadData();
-    _subscribeToRealtime();
-  }
-
-  @override
-  void dispose() {
-    _departmentsSubscription?.cancel();
-    _employeesSubscription?.cancel();
-    super.dispose();
   }
 
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
-    try {
-      final deps = await _db.getAllDepartments();
-      final emps = await _db.getAllEmployees();
-      setState(() {
-        _departments = deps;
-        _employees = emps;
-        _isLoading = false;
-      });
-    } catch (e) {
-      debugPrint('Ошибка загрузки данных: $e');
-      setState(() => _isLoading = false);
-    }
+    final deps = await _db.getAllDepartments();
+    final emps = await _db.getAllEmployees();
+    setState(() {
+      _departments = deps;
+      _employees = emps;
+      _isLoading = false;
+    });
   }
 
-  void _subscribeToRealtime() {
-    _departmentsSubscription?.cancel();
-    _departmentsSubscription = Supabase.instance.client
-        .from('departments')
-        .stream(primaryKey: ['id'])
-        .listen((data) async {
-          final updatedDepartments = data.map((json) => Department(
-            id: json['id'],
-            name: json['name'],
-          )).toList();
-          await _db.replaceAllDepartments(updatedDepartments);
-          _loadData();
-        });
-
-    _employeesSubscription?.cancel();
-    _employeesSubscription = Supabase.instance.client
-        .from('employees')
-        .stream(primaryKey: ['id'])
-        .listen((data) async {
-          final updatedEmployees = data.map((json) => Employee(
-            id: json['id'],
-            name: json['name'],
-            position: json['position'] ?? '',
-            departmentId: json['department_id'],
-          )).toList();
-          await _db.replaceAllEmployees(updatedEmployees);
-          _loadData();
-        });
-  }
-
-  void _showAddDepartmentDialog() {
-    final controller = TextEditingController();
-    bool isSaving = false;
-
+  // --- ДОБАВЛЕНИЕ / РЕДАКТИРОВАНИЕ ОТДЕЛА ---
+  void _showAddEditDepartmentDialog([Department? deptToEdit]) {
+    final controller = TextEditingController(text: deptToEdit?.name ?? '');
     showDialog(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setStateDialog) {
-          return AlertDialog(
-            title: const Text('Новый отдел'),
-            content: TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: const InputDecoration(hintText: 'Название (например, IT)'),
-            ),
-            actions: [
-              TextButton(
-                onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
-                child: const Text('Отмена'),
-              ),
-              ElevatedButton(
-                onPressed: isSaving ? null : () async {
-                  final name = controller.text.trim();
-                  if (name.isEmpty) return;
-
-                  setStateDialog(() => isSaving = true);
-
-                  try {
-                    await _db.insertDepartment(name);
-                  } catch (e) {
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка БД (возможно, такой отдел уже есть): $e')));
-                    }
-                    setStateDialog(() => isSaving = false);
-                    return;
-                  }
-
-                  try {
-                    await Supabase.instance.client.from('departments').insert({
-                      'name': name,
-                      'user_id': Supabase.instance.client.auth.currentUser!.id,
-                    });
-                  } catch (e) {
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка облака (проверьте SQL): $e')));
-                    }
-                  }
-
-                  if (mounted) {
-                    Navigator.pop(dialogContext);
-                    _loadData();
-                  }
-                },
-                child: isSaving
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Text('Сохранить'),
-              ),
-            ],
-          );
-        }
+      builder: (dialogContext) => AlertDialog(
+        title: Text(deptToEdit == null ? 'Новый отдел' : 'Редактировать отдел'),
+        content: TextField(controller: controller, autofocus: true, decoration: const InputDecoration(hintText: 'Название (например, IT)')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Отмена')),
+          ElevatedButton(
+            onPressed: () async {
+              final name = controller.text.trim();
+              if (name.isEmpty) return;
+              Navigator.pop(dialogContext);
+              
+              if (deptToEdit == null) {
+                await _db.insertDepartment(name);
+                try { await Supabase.instance.client.from('departments').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) {}
+              } else {
+                final updated = deptToEdit.copyWith(name: name);
+                await _db.updateDepartment(updated);
+                try { await Supabase.instance.client.from('departments').update({'name': name}).eq('id', deptToEdit.id!); } catch (e) {}
+              }
+              _loadData();
+            },
+            child: Text(deptToEdit == null ? 'Добавить' : 'Сохранить'),
+          ),
+        ],
       ),
     );
   }
 
-  void _showAddEmployeeDialog() {
-    final nameController = TextEditingController();
-    final posController = TextEditingController();
-    int? selectedDeptId = _departments.isNotEmpty ? _departments.first.id : null;
-    bool isSaving = false;
+  // --- ДОБАВЛЕНИЕ / РЕДАКТИРОВАНИЕ СОТРУДНИКА ---
+  void _showAddEditEmployeeDialog([Employee? empToEdit]) {
+    final nameController = TextEditingController(text: empToEdit?.name ?? '');
+    final posController = TextEditingController(text: empToEdit?.position ?? '');
+    int? selectedDeptId = empToEdit?.departmentId ?? (_departments.isNotEmpty ? _departments.first.id : null);
 
     showDialog(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setStateDialog) => AlertDialog(
-          title: const Text('Новый сотрудник'),
+          title: Text(empToEdit == null ? 'Новый сотрудник' : 'Редактировать сотрудника'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(
-                  controller: nameController,
-                  decoration: const InputDecoration(hintText: 'ФИО'),
-                ),
+                TextField(controller: nameController, decoration: const InputDecoration(hintText: 'ФИО')),
                 const SizedBox(height: 8),
-                TextField(
-                  controller: posController,
-                  decoration: const InputDecoration(hintText: 'Должность'),
-                ),
+                TextField(controller: posController, decoration: const InputDecoration(hintText: 'Должность')),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
                   initialValue: selectedDeptId,
                   decoration: const InputDecoration(labelText: 'Отдел'),
-                  items: _departments.map((d) => DropdownMenuItem<int>(
-                    value: d.id, 
-                    child: Text(d.name)
-                  )).toList(),
-                  onChanged: isSaving ? null : (val) => setStateDialog(() => selectedDeptId = val),
+                  items: _departments.map((d) => DropdownMenuItem<int>(value: d.id, child: Text(d.name))).toList(),
+                  onChanged: (val) => setStateDialog(() => selectedDeptId = val),
                 ),
               ],
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
-              child: const Text('Отмена'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Отмена')),
             ElevatedButton(
-              onPressed: isSaving ? null : () async {
+              onPressed: () async {
                 final name = nameController.text.trim();
-                if (name.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Введите ФИО сотрудника!')));
-                  return;
-                }
-
-                setStateDialog(() => isSaving = true);
+                if (name.isEmpty) return;
+                Navigator.pop(dialogContext);
 
                 final emp = Employee(
+                  id: empToEdit?.id,
                   name: name,
                   position: posController.text.trim(),
                   departmentId: selectedDeptId,
                 );
 
-                try {
+                if (empToEdit == null) {
                   await _db.insertEmployee(emp);
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка БД: $e')));
-                  }
-                  setStateDialog(() => isSaving = false);
-                  return;
+                  try { await Supabase.instance.client.from('employees').insert({'name': emp.name, 'position': emp.position, 'department_id': emp.departmentId, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) {}
+                } else {
+                  await _db.updateEmployee(emp);
+                  try { await Supabase.instance.client.from('employees').update({'name': emp.name, 'position': emp.position, 'department_id': emp.departmentId}).eq('id', emp.id!); } catch (e) {}
                 }
-
-                try {
-                  await Supabase.instance.client.from('employees').insert({
-                    'name': emp.name,
-                    'position': emp.position,
-                    'department_id': emp.departmentId,
-                    'user_id': Supabase.instance.client.auth.currentUser!.id,
-                  });
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка синхронизации: $e')));
-                  }
-                }
-                
-                if (mounted) {
-                  Navigator.pop(dialogContext);
-                  _loadData();
-                }
+                _loadData();
               },
-              child: isSaving
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Добавить'),
+              child: Text(empToEdit == null ? 'Добавить' : 'Сохранить'),
             ),
           ],
         ),
@@ -267,19 +154,33 @@ class _TeamScreenState extends State<TeamScreen> {
                       itemCount: _employees.length,
                       itemBuilder: (context, index) {
                         final emp = _employees[index];
-                        final dept = _departments.firstWhere(
-                          (d) => d.id == emp.departmentId, 
-                          orElse: () => Department(name: 'Без отдела')
-                        );
+                        final dept = _departments.firstWhere((d) => d.id == emp.departmentId, orElse: () => Department(name: 'Без отдела'));
                         return ListTile(
                           leading: const CircleAvatar(child: Icon(Icons.person)),
                           title: Text(emp.name),
                           subtitle: Text('${emp.position} • ${dept.name}'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.edit, color: Colors.blue),
+                                onPressed: () => _showAddEditEmployeeDialog(emp),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete, color: Colors.red),
+                                onPressed: () async {
+                                  await _db.deleteEmployee(emp.id!);
+                                  try { await Supabase.instance.client.from('employees').delete().eq('id', emp.id!); } catch (e) {}
+                                  _loadData();
+                                },
+                              ),
+                            ],
+                          ),
                         );
                       },
                     ),
               floatingActionButton: FloatingActionButton(
-                onPressed: _showAddEmployeeDialog,
+                onPressed: () => _showAddEditEmployeeDialog(),
                 child: const Icon(Icons.person_add),
               ),
             ),
@@ -294,11 +195,28 @@ class _TeamScreenState extends State<TeamScreen> {
                         return ListTile(
                           leading: const Icon(Icons.business, color: Colors.indigo),
                           title: Text(dept.name),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.edit, color: Colors.blue),
+                                onPressed: () => _showAddEditDepartmentDialog(dept),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete, color: Colors.red),
+                                onPressed: () async {
+                                  await _db.deleteDepartment(dept.id!);
+                                  try { await Supabase.instance.client.from('departments').delete().eq('id', dept.id!); } catch (e) {}
+                                  _loadData();
+                                },
+                              ),
+                            ],
+                          ),
                         );
                       },
                     ),
               floatingActionButton: FloatingActionButton(
-                onPressed: _showAddDepartmentDialog,
+                onPressed: () => _showAddEditDepartmentDialog(),
                 child: const Icon(Icons.add_business),
               ),
             ),

@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
-import 'package:flutter/foundation.dart'; // <-- Добавлен импорт для debugPrint
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -29,7 +29,7 @@ class DbHelper {
     }
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, fileName);
-    return await openDatabase(path, version: 14, onCreate: _createDB, onUpgrade: _upgradeDB);
+    return await openDatabase(path, version: 18, onCreate: _createDB, onUpgrade: _upgradeDB);
   }
 
   Future<void> _createDB(Database db, int version) async {
@@ -38,7 +38,7 @@ class DbHelper {
     await db.execute('''CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)''');
     await db.execute('''CREATE TABLE departments (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)''');
     await db.execute('''CREATE TABLE employees (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, position TEXT NOT NULL DEFAULT '', department_id INTEGER)''');
-    await db.execute('''CREATE TABLE subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, title TEXT NOT NULL, is_completed INTEGER NOT NULL DEFAULT 0)''');
+    await db.execute('''CREATE TABLE subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, title TEXT NOT NULL, is_completed INTEGER NOT NULL DEFAULT 0, assignee TEXT NOT NULL DEFAULT '', report_text TEXT NOT NULL DEFAULT '', report_files TEXT NOT NULL DEFAULT '[]', created_at TEXT, report_created_at TEXT, due_date TEXT)''');
     await db.execute('''CREATE TABLE sync_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, action TEXT, data TEXT, match_key TEXT, match_value TEXT)''');
   }
 
@@ -65,11 +65,22 @@ class DbHelper {
     if (oldVersion < 12) await db.execute('''CREATE TABLE IF NOT EXISTS subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, title TEXT NOT NULL, is_completed INTEGER NOT NULL DEFAULT 0)''');
     if (oldVersion < 13) await db.execute("ALTER TABLE tasks ADD COLUMN createdAt TEXT");
     if (oldVersion < 14) await db.execute('''CREATE TABLE IF NOT EXISTS sync_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, action TEXT, data TEXT, match_key TEXT, match_value TEXT)''');
-  }
-
-  Future<void> clearSyncQueue() async {
-    final db = await database;
-    await db.delete('sync_queue');
+    
+    // Безопасные миграции для подзадач
+    if (oldVersion < 15) {
+      try { await db.execute("ALTER TABLE subtasks ADD COLUMN assignee TEXT NOT NULL DEFAULT ''"); } catch (e) {}
+      try { await db.execute("ALTER TABLE subtasks ADD COLUMN report_text TEXT NOT NULL DEFAULT ''"); } catch (e) {}
+    }
+    if (oldVersion < 16) {
+      try { await db.execute("ALTER TABLE subtasks ADD COLUMN report_files TEXT NOT NULL DEFAULT '[]'"); } catch (e) {}
+    }
+    if (oldVersion < 17) {
+      try { await db.execute("ALTER TABLE subtasks ADD COLUMN created_at TEXT"); } catch (e) {}
+      try { await db.execute("ALTER TABLE subtasks ADD COLUMN report_created_at TEXT"); } catch (e) {}
+    }
+    if (oldVersion < 18) {
+      try { await db.execute("ALTER TABLE subtasks ADD COLUMN due_date TEXT"); } catch (e) {}
+    }
   }
 
   // --- МЕТОДЫ ЗАДАЧ ---
@@ -88,28 +99,30 @@ class DbHelper {
     return result.map((map) => Task.fromMap(map)).toList();
   }
 
-  // --- БЕЗОПАСНАЯ СИНХРОНИЗАЦИЯ REALTIME ---
   Future<void> syncTasks(List<Task> cloudTasks, bool isPlanner) async {
-    if (cloudTasks.isEmpty) {
-      debugPrint('syncTasks: cloud data is empty, skipping');
-      return;
-    }
-
+    if (cloudTasks.isEmpty) return;
     final db = await database;
     await db.transaction((txn) async {
       final localTasks = await txn.query('tasks', where: 'isPlannerTask = ?', whereArgs: [isPlanner ? 1 : 0]);
+      final queue = await txn.query('sync_queue');
+      final queuedTitles = queue.where((q) => q['table_name'] == 'tasks').map((q) {
+        if (q['action'] == 'insert' || q['action'] == 'update') {
+          final data = jsonDecode(q['data'] as String);
+          return data['title'] as String;
+        }
+        return null;
+      }).where((t) => t != null).cast<String>().toSet();
+
       final cloudTitles = cloudTasks.map((t) => t.title).toSet();
 
       for (var cloudTask in cloudTasks) {
+        if (queuedTitles.contains(cloudTask.title)) continue;
         final existingLocal = localTasks.where((l) => l['title'] == cloudTask.title).firstOrNull;
-
         if (existingLocal != null) {
-          final map = cloudTask.toMap();
-          map.remove('id'); 
+          final map = cloudTask.toMap(); map.remove('id'); 
           await txn.update('tasks', map, where: 'id = ?', whereArgs: [existingLocal['id']]);
         } else {
-          final map = cloudTask.toMap();
-          map['id'] = null;
+          final map = cloudTask.toMap(); map['id'] = null;
           await txn.insert('tasks', map);
         }
       }
@@ -117,7 +130,7 @@ class DbHelper {
       final now = DateTime.now();
       for (var local in localTasks) {
         final title = local['title'] as String;
-        if (!cloudTitles.contains(title)) {
+        if (!cloudTitles.contains(title) && !queuedTitles.contains(title)) {
           final createdStr = local['createdAt'] as String?;
           if (createdStr != null) {
             final created = DateTime.parse(createdStr);
@@ -125,7 +138,7 @@ class DbHelper {
               await txn.delete('tasks', where: 'id = ?', whereArgs: [local['id']]);
             }
           } else {
-            await txn.delete('tasks', where: 'id = ?', whereArgs: [local['id']]);
+            await txn.update('tasks', {'createdAt': DateTime.now().toIso8601String()}, where: 'id = ?', whereArgs: [local['id']]);
           }
         }
       }
@@ -136,14 +149,10 @@ class DbHelper {
   Future<void> addToSyncQueue(String tableName, String action, Map<String, dynamic> data, String matchKey, String matchValue) async {
     final db = await database;
     await db.insert('sync_queue', {
-      'table_name': tableName,
-      'action': action,
-      'data': jsonEncode(data),
-      'match_key': matchKey,
-      'match_value': matchValue,
+      'table_name': tableName, 'action': action, 'data': jsonEncode(data),
+      'match_key': matchKey, 'match_value': matchValue,
     });
   }
-
   Future<List<Map<String, dynamic>>> getSyncQueue() async { final db = await database; return await db.query('sync_queue', orderBy: 'id ASC'); }
   Future<void> removeFromSyncQueue(int id) async { final db = await database; await db.delete('sync_queue', where: 'id = ?', whereArgs: [id]); }
 
@@ -152,7 +161,10 @@ class DbHelper {
   Future<int> deleteNote(int id) async { final db = await database; return db.delete('notes', where: 'id = ?', whereArgs: [id]); }
   Future<List<Note>> getAllNotes() async { final db = await database; final result = await db.query('notes', orderBy: 'createdAt DESC'); return result.map((map) => Note.fromMap(map)).toList(); }
 
-  Future<void> insertCategory(String name) async { final db = await database; try { await db.insert('categories', {'name': name}); } catch (e) {} }
+  Future<bool> insertCategory(String name) async {
+    final db = await database;
+    try { await db.insert('categories', {'name': name}); return true; } catch (e) { return false; }
+  }
   Future<void> deleteCategory(String name) async { final db = await database; await db.delete('categories', where: 'name = ?', whereArgs: [name]); }
   Future<List<String>> getAllCategories() async { final db = await database; final result = await db.query('categories', orderBy: 'id ASC'); return result.map((map) => map['name'] as String).toList(); }
   Future<void> replaceAllCategories(List<String> names) async { final db = await database; await db.transaction((txn) async { await txn.delete('categories'); for (var name in names) { await txn.insert('categories', {'name': name}); } }); }
@@ -173,4 +185,27 @@ class DbHelper {
   Future<int> updateSubtask(Subtask subtask) async { final db = await database; return db.update('subtasks', subtask.toMap(), where: 'id = ?', whereArgs: [subtask.id]); }
   Future<int> deleteSubtask(int id) async { final db = await database; return db.delete('subtasks', where: 'id = ?', whereArgs: [id]); }
   Future<List<Subtask>> getSubtasksForTask(int taskId) async { final db = await database; final result = await db.query('subtasks', where: 'task_id = ?', whereArgs: [taskId], orderBy: 'id ASC'); return result.map((map) => Subtask.fromMap(map)).toList(); }
+
+  // НОВЫЙ МЕТОД: Полная замена подзадач из облака
+  Future<void> replaceAllSubtasks(List<Map<String, dynamic>> cloudSubtasks) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('subtasks');
+      for (var sub in cloudSubtasks) {
+        final map = {
+          'id': sub['id'],
+          'task_id': sub['task_id'],
+          'title': sub['title'],
+          'is_completed': sub['is_completed'] == true ? 1 : 0,
+          'assignee': sub['assignee'] ?? '',
+          'report_text': sub['report_text'] ?? '',
+          'report_files': sub['report_files'] ?? '[]',
+          'created_at': sub['created_at'],
+          'report_created_at': sub['report_created_at'],
+          'due_date': sub['due_date'],
+        };
+        await txn.insert('subtasks', map);
+      }
+    });
+  }
 }

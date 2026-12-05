@@ -4,6 +4,8 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/db_helper.dart';
+import '../models/department.dart';
+import '../models/employee.dart';
 
 class SyncService {
   static final SyncService instance = SyncService._init();
@@ -23,14 +25,13 @@ class SyncService {
         debugPrint('Сеть доступна. Начинаем синхронизацию...');
         _processQueue();
         if (wasOffline) {
-          _pullAllData(); // Скачиваем свежие данные, пока нас не было
+          _pullAllData();
         }
       } else {
         debugPrint('Сеть потеряна. Работаем оффлайн.');
       }
     });
 
-    // Проверяем начальное состояние
     _connectivity.checkConnectivity().then((result) {
       isOnline = result.contains(ConnectivityResult.mobile) || result.contains(ConnectivityResult.wifi) || result.contains(ConnectivityResult.ethernet);
       if (isOnline) {
@@ -40,7 +41,6 @@ class SyncService {
     });
   }
 
-  // Отправка накопившихся изменений
   Future<void> _processQueue() async {
     if (!isOnline) return;
     
@@ -65,27 +65,38 @@ class SyncService {
           await Supabase.instance.client.from(table).delete().eq(matchKey, matchValue);
         }
         
-        // Если успешно - удаляем из очереди
         await _db.removeFromSyncQueue(item['id']);
       } catch (e) {
         debugPrint('Ошибка синхронизации записи ${item['id']}: $e');
-        // Если ошибка (например, нет сети), прерываем цикл, попробуем в следующий раз
         break; 
       }
     }
   }
 
-  // Принудительное скачивание всех данных при появлении сети
   Future<void> _pullAllData() async {
     try {
+      // 1. Скачиваем задачи
       final cloudTasks = await Supabase.instance.client.from('tasks').select();
-      final tasks = cloudTasks.map((json) => json).toList();
       
-      // Здесь мы могли бы обновлять все таблицы, но чтобы не перегружать код, 
-      // оставим это Realtime-слушателям на экранах. 
-      // Когда интернет появится, StreamBuilder'ы сами получат данные.
-      
-      debugPrint('Данные из облака успешно обновлены.');
+      // 2. Скачиваем категории
+      final cloudCats = await Supabase.instance.client.from('categories').select();
+      final catNames = cloudCats.map((json) => json['name'] as String).toList();
+      await _db.replaceAllCategories(catNames);
+
+      // 3. Скачиваем отделы и сотрудников
+      final cloudDeps = await Supabase.instance.client.from('departments').select();
+      final deps = cloudDeps.map((json) => Department(id: json['id'], name: json['name'])).toList();
+      await _db.replaceAllDepartments(deps);
+
+      final cloudEmps = await Supabase.instance.client.from('employees').select();
+      final emps = cloudEmps.map((json) => Employee(id: json['id'], name: json['name'], position: json['position'] ?? '', departmentId: json['department_id'])).toList();
+      await _db.replaceAllEmployees(emps);
+
+      // 4. СКАЧИВАЕМ ПОДЗАДАЧИ
+      final cloudSubtasks = await Supabase.instance.client.from('subtasks').select();
+      await _db.replaceAllSubtasks(cloudSubtasks);
+
+      debugPrint('Данные из облака успешно обновлены (задачи, категории, команда, подзадачи).');
     } catch (e) {
       debugPrint('Ошибка скачивания данных: $e');
     }
