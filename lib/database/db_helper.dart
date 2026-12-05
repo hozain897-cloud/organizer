@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'package:flutter/foundation.dart'; // <-- Добавлен импорт для debugPrint
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -6,7 +8,7 @@ import '../models/task.dart';
 import '../models/note.dart';
 import '../models/department.dart';
 import '../models/employee.dart';
-import '../models/subtask.dart'; // <-- Импортируем подзадачи
+import '../models/subtask.dart';
 
 class DbHelper {
   static final DbHelper instance = DbHelper._init();
@@ -27,22 +29,17 @@ class DbHelper {
     }
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, fileName);
-    return await openDatabase(path, version: 12, onCreate: _createDB, onUpgrade: _upgradeDB);
+    return await openDatabase(path, version: 14, onCreate: _createDB, onUpgrade: _upgradeDB);
   }
 
   Future<void> _createDB(Database db, int version) async {
-    await db.execute('''CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, isCompleted INTEGER NOT NULL DEFAULT 0, dueDate TEXT, category TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, assignee TEXT NOT NULL DEFAULT '', isPlannerTask INTEGER NOT NULL DEFAULT 0)''');
+    await db.execute('''CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, isCompleted INTEGER NOT NULL DEFAULT 0, dueDate TEXT, category TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, assignee TEXT NOT NULL DEFAULT '', isPlannerTask INTEGER NOT NULL DEFAULT 0, createdAt TEXT)''');
     await db.execute('''CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, content TEXT NOT NULL, createdAt TEXT NOT NULL)''');
     await db.execute('''CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)''');
     await db.execute('''CREATE TABLE departments (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)''');
     await db.execute('''CREATE TABLE employees (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, position TEXT NOT NULL DEFAULT '', department_id INTEGER)''');
-    
-    // НОВОЕ: Таблица подзадач
     await db.execute('''CREATE TABLE subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, title TEXT NOT NULL, is_completed INTEGER NOT NULL DEFAULT 0)''');
-
-    await db.insert('categories', {'name': 'Работа'});
-    await db.insert('categories', {'name': 'Дом'});
-    await db.insert('categories', {'name': 'Учёба'});
+    await db.execute('''CREATE TABLE sync_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, action TEXT, data TEXT, match_key TEXT, match_value TEXT)''');
   }
 
   Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
@@ -64,16 +61,22 @@ class DbHelper {
       await db.execute('''CREATE TABLE IF NOT EXISTS departments (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)''');
       await db.execute('''CREATE TABLE IF NOT EXISTS employees (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, position TEXT NOT NULL DEFAULT '', department_id INTEGER)''');
     }
-    if (oldVersion < 11) {
-      await db.execute("ALTER TABLE tasks ADD COLUMN isPlannerTask INTEGER NOT NULL DEFAULT 0");
-    }
-    if (oldVersion < 12) {
-      await db.execute('''CREATE TABLE IF NOT EXISTS subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, title TEXT NOT NULL, is_completed INTEGER NOT NULL DEFAULT 0)''');
-    }
+    if (oldVersion < 11) await db.execute("ALTER TABLE tasks ADD COLUMN isPlannerTask INTEGER NOT NULL DEFAULT 0");
+    if (oldVersion < 12) await db.execute('''CREATE TABLE IF NOT EXISTS subtasks (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, title TEXT NOT NULL, is_completed INTEGER NOT NULL DEFAULT 0)''');
+    if (oldVersion < 13) await db.execute("ALTER TABLE tasks ADD COLUMN createdAt TEXT");
+    if (oldVersion < 14) await db.execute('''CREATE TABLE IF NOT EXISTS sync_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, action TEXT, data TEXT, match_key TEXT, match_value TEXT)''');
   }
 
-  // --- ЗАДАЧИ ---
+  Future<void> clearSyncQueue() async {
+    final db = await database;
+    await db.delete('sync_queue');
+  }
+
+  // --- МЕТОДЫ ЗАДАЧ ---
   Future<Task> insertTask(Task task) async { final db = await database; final id = await db.insert('tasks', task.toMap()); return task.copyWith(id: id); }
+  Future<int> updateTask(Task task) async { final db = await database; return db.update('tasks', task.toMap(), where: 'id = ?', whereArgs: [task.id]); }
+  Future<int> deleteTask(int id) async { final db = await database; return db.delete('tasks', where: 'id = ?', whereArgs: [id]); }
+
   Future<List<Task>> getAllTasks({String? categoryFilter, bool? isPlannerTask}) async {
     final db = await database;
     List<String> whereParts = [];
@@ -84,48 +87,90 @@ class DbHelper {
     final result = await db.query('tasks', where: where, whereArgs: whereArgs.isNotEmpty ? whereArgs : null, orderBy: 'isCompleted ASC, dueDate ASC, id DESC');
     return result.map((map) => Task.fromMap(map)).toList();
   }
-  Future<int> updateTask(Task task) async { final db = await database; return db.update('tasks', task.toMap(), where: 'id = ?', whereArgs: [task.id]); }
-  Future<int> deleteTask(int id) async { final db = await database; return db.delete('tasks', where: 'id = ?', whereArgs: [id]); }
 
-  // --- ПОДЗАДАЧИ (НОВОЕ) ---
-  Future<List<Subtask>> getSubtasksForTask(int taskId) async {
+  // --- БЕЗОПАСНАЯ СИНХРОНИЗАЦИЯ REALTIME ---
+  Future<void> syncTasks(List<Task> cloudTasks, bool isPlanner) async {
+    if (cloudTasks.isEmpty) {
+      debugPrint('syncTasks: cloud data is empty, skipping');
+      return;
+    }
+
     final db = await database;
-    final result = await db.query('subtasks', where: 'task_id = ?', whereArgs: [taskId], orderBy: 'id ASC');
-    return result.map((map) => Subtask.fromMap(map)).toList();
+    await db.transaction((txn) async {
+      final localTasks = await txn.query('tasks', where: 'isPlannerTask = ?', whereArgs: [isPlanner ? 1 : 0]);
+      final cloudTitles = cloudTasks.map((t) => t.title).toSet();
+
+      for (var cloudTask in cloudTasks) {
+        final existingLocal = localTasks.where((l) => l['title'] == cloudTask.title).firstOrNull;
+
+        if (existingLocal != null) {
+          final map = cloudTask.toMap();
+          map.remove('id'); 
+          await txn.update('tasks', map, where: 'id = ?', whereArgs: [existingLocal['id']]);
+        } else {
+          final map = cloudTask.toMap();
+          map['id'] = null;
+          await txn.insert('tasks', map);
+        }
+      }
+
+      final now = DateTime.now();
+      for (var local in localTasks) {
+        final title = local['title'] as String;
+        if (!cloudTitles.contains(title)) {
+          final createdStr = local['createdAt'] as String?;
+          if (createdStr != null) {
+            final created = DateTime.parse(createdStr);
+            if (now.difference(created).inMinutes > 5) {
+              await txn.delete('tasks', where: 'id = ?', whereArgs: [local['id']]);
+            }
+          } else {
+            await txn.delete('tasks', where: 'id = ?', whereArgs: [local['id']]);
+          }
+        }
+      }
+    });
   }
 
-  Future<Subtask> insertSubtask(Subtask subtask) async {
+  // --- ОЧЕРЕДЬ СИНХРОНИЗАЦИИ ---
+  Future<void> addToSyncQueue(String tableName, String action, Map<String, dynamic> data, String matchKey, String matchValue) async {
     final db = await database;
-    final id = await db.insert('subtasks', subtask.toMap());
-    return subtask.copyWith(id: id);
+    await db.insert('sync_queue', {
+      'table_name': tableName,
+      'action': action,
+      'data': jsonEncode(data),
+      'match_key': matchKey,
+      'match_value': matchValue,
+    });
   }
 
-  Future<int> updateSubtask(Subtask subtask) async {
-    final db = await database;
-    return db.update('subtasks', subtask.toMap(), where: 'id = ?', whereArgs: [subtask.id]);
-  }
+  Future<List<Map<String, dynamic>>> getSyncQueue() async { final db = await database; return await db.query('sync_queue', orderBy: 'id ASC'); }
+  Future<void> removeFromSyncQueue(int id) async { final db = await database; await db.delete('sync_queue', where: 'id = ?', whereArgs: [id]); }
 
-  Future<int> deleteSubtask(int id) async {
-    final db = await database;
-    return db.delete('subtasks', where: 'id = ?', whereArgs: [id]);
-  }
-
-  // --- ОСТАЛЬНЫЕ МЕТОДЫ (Заметки, Категории, Команда) ---
+  // --- ОСТАЛЬНЫЕ МЕТОДЫ ---
   Future<Note> insertNote(Note note) async { final db = await database; final id = await db.insert('notes', note.toMap()); return Note(id: id, title: note.title, content: note.content, createdAt: note.createdAt); }
-  Future<List<Note>> getAllNotes() async { final db = await database; final result = await db.query('notes', orderBy: 'createdAt DESC'); return result.map((map) => Note.fromMap(map)).toList(); }
   Future<int> deleteNote(int id) async { final db = await database; return db.delete('notes', where: 'id = ?', whereArgs: [id]); }
+  Future<List<Note>> getAllNotes() async { final db = await database; final result = await db.query('notes', orderBy: 'createdAt DESC'); return result.map((map) => Note.fromMap(map)).toList(); }
 
-  Future<List<String>> getAllCategories() async { final db = await database; final result = await db.query('categories', orderBy: 'id ASC'); return result.map((map) => map['name'] as String).toList(); }
   Future<void> insertCategory(String name) async { final db = await database; try { await db.insert('categories', {'name': name}); } catch (e) {} }
   Future<void> deleteCategory(String name) async { final db = await database; await db.delete('categories', where: 'name = ?', whereArgs: [name]); }
+  Future<List<String>> getAllCategories() async { final db = await database; final result = await db.query('categories', orderBy: 'id ASC'); return result.map((map) => map['name'] as String).toList(); }
+  Future<void> replaceAllCategories(List<String> names) async { final db = await database; await db.transaction((txn) async { await txn.delete('categories'); for (var name in names) { await txn.insert('categories', {'name': name}); } }); }
 
-  Future<List<Department>> getAllDepartments() async { final db = await database; final result = await db.query('departments', orderBy: 'id ASC'); return result.map((map) => Department.fromMap(map)).toList(); }
   Future<Department> insertDepartment(String name) async { final db = await database; final id = await db.insert('departments', {'name': name}); return Department(id: id, name: name); }
   Future<void> deleteDepartment(int id) async { final db = await database; await db.delete('departments', where: 'id = ?', whereArgs: [id]); }
   Future<int> updateDepartment(Department department) async { final db = await database; return db.update('departments', {'name': department.name}, where: 'id = ?', whereArgs: [department.id]); }
+  Future<List<Department>> getAllDepartments() async { final db = await database; final result = await db.query('departments', orderBy: 'id ASC'); return result.map((map) => Department.fromMap(map)).toList(); }
+  Future<void> replaceAllDepartments(List<Department> deps) async { final db = await database; await db.transaction((txn) async { await txn.delete('departments'); for (var dept in deps) { await txn.insert('departments', {'name': dept.name}); } }); }
 
-  Future<List<Employee>> getAllEmployees() async { final db = await database; final result = await db.query('employees', orderBy: 'name ASC'); return result.map((map) => Employee.fromMap(map)).toList(); }
   Future<Employee> insertEmployee(Employee employee) async { final db = await database; final id = await db.insert('employees', employee.toMap()); return Employee(id: id, name: employee.name, position: employee.position, departmentId: employee.departmentId); }
   Future<void> deleteEmployee(int id) async { final db = await database; await db.delete('employees', where: 'id = ?', whereArgs: [id]); }
   Future<int> updateEmployee(Employee employee) async { final db = await database; return db.update('employees', employee.toMap(), where: 'id = ?', whereArgs: [employee.id]); }
+  Future<List<Employee>> getAllEmployees() async { final db = await database; final result = await db.query('employees', orderBy: 'name ASC'); return result.map((map) => Employee.fromMap(map)).toList(); }
+  Future<void> replaceAllEmployees(List<Employee> emps) async { final db = await database; await db.transaction((txn) async { await txn.delete('employees'); for (var emp in emps) { await txn.insert('employees', emp.toMap()); } }); }
+
+  Future<Subtask> insertSubtask(Subtask subtask) async { final db = await database; final id = await db.insert('subtasks', subtask.toMap()); return subtask.copyWith(id: id); }
+  Future<int> updateSubtask(Subtask subtask) async { final db = await database; return db.update('subtasks', subtask.toMap(), where: 'id = ?', whereArgs: [subtask.id]); }
+  Future<int> deleteSubtask(int id) async { final db = await database; return db.delete('subtasks', where: 'id = ?', whereArgs: [id]); }
+  Future<List<Subtask>> getSubtasksForTask(int taskId) async { final db = await database; final result = await db.query('subtasks', where: 'task_id = ?', whereArgs: [taskId], orderBy: 'id ASC'); return result.map((map) => Subtask.fromMap(map)).toList(); }
 }

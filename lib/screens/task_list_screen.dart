@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -5,7 +6,8 @@ import '../database/db_helper.dart';
 import '../models/task.dart';
 import '../models/employee.dart';
 import '../widgets/kanban_board.dart';
-import 'task_details_screen.dart'; // <-- Импорт нового экрана
+import 'task_details_screen.dart';
+import '../services/sync_service.dart'; // <-- Импорт синхронизации
 
 class TaskListScreen extends StatefulWidget {
   const TaskListScreen({super.key});
@@ -20,9 +22,10 @@ class _TaskListScreenState extends State<TaskListScreen> {
   List<Employee> _employees = [];
   bool _isLoading = true;
   bool _isKanbanView = false;
-
   List<String> _categories = [];
   String _currentFilter = 'Все';
+
+  StreamSubscription<List<Map<String, dynamic>>>? _tasksSubscription;
 
   @override
   void initState() {
@@ -30,6 +33,13 @@ class _TaskListScreenState extends State<TaskListScreen> {
     _loadCategories();
     _loadEmployees();
     _loadTasks();
+    _subscribeToRealtime();
+  }
+
+  @override
+  void dispose() {
+    _tasksSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadCategories() async {
@@ -44,12 +54,40 @@ class _TaskListScreenState extends State<TaskListScreen> {
 
   Future<void> _loadTasks() async {
     setState(() => _isLoading = true);
-    // ЗАПРАШИВАЕМ ТОЛЬКО ОБЫЧНЫЕ ЗАДАЧИ (isPlannerTask: false)
     final tasks = await _db.getAllTasks(
       categoryFilter: _currentFilter == 'Все' ? null : _currentFilter,
       isPlannerTask: false,
     );
-    setState(() { _tasks = tasks; _isLoading = false; });
+    setState(() {
+      _tasks = tasks;
+      _isLoading = false;
+    });
+  }
+
+  void _subscribeToRealtime() {
+    _tasksSubscription?.cancel();
+    _tasksSubscription = Supabase.instance.client
+        .from('tasks')
+        .stream(primaryKey: ['id'])
+        .eq('is_planner_task', false)
+        .listen((data) async {
+          if (!SyncService.instance.isOnline) return; // Если офлайн, не трогаем базу
+
+          final updatedTasks = data.map((json) => Task(
+            id: json['id'],
+            title: json['title'],
+            isCompleted: json['is_completed'] ?? false,
+            dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
+            category: json['category'] ?? '',
+            status: json['status'] ?? 0,
+            assignee: json['assignee'] ?? '',
+            isPlannerTask: false,
+            createdAt: json['created_at'] != null ? DateTime.parse(json['created_at']) : null,
+          )).toList();
+
+          await _db.syncTasks(updatedTasks, false);
+          _loadTasks();
+        });
   }
 
   void _showManageCategoriesDialog() {
@@ -73,7 +111,11 @@ class _TaskListScreenState extends State<TaskListScreen> {
                         final name = catController.text.trim();
                         if (name.isNotEmpty) {
                           await _db.insertCategory(name);
-                          try { await Supabase.instance.client.from('categories').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) {}
+                          if (SyncService.instance.isOnline) {
+                            try { await Supabase.instance.client.from('categories').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) {}
+                          } else {
+                            await _db.addToSyncQueue('categories', 'insert', {'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}, '', '');
+                          }
                           catController.clear();
                           _loadCategories();
                           setStateDialog(() {});
@@ -95,7 +137,11 @@ class _TaskListScreenState extends State<TaskListScreen> {
                           icon: const Icon(Icons.delete, color: Colors.red),
                           onPressed: () async {
                             await _db.deleteCategory(cat);
-                            try { await Supabase.instance.client.from('categories').delete().eq('name', cat).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
+                            if (SyncService.instance.isOnline) {
+                              try { await Supabase.instance.client.from('categories').delete().eq('name', cat).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
+                            } else {
+                              await _db.addToSyncQueue('categories', 'delete', {}, 'name', cat);
+                            }
                             _loadCategories();
                             setStateDialog(() {});
                           },
@@ -172,26 +218,41 @@ class _TaskListScreenState extends State<TaskListScreen> {
                 Navigator.pop(context);
 
                 if (taskToEdit == null) {
-                  // Создание обычной задачи
-                  final newTask = Task(title: title, dueDate: selectedDate, category: selectedCategory, assignee: selectedAssignee, status: 0, isPlannerTask: false);
+                  final newTask = Task(
+                    title: title, dueDate: selectedDate, category: selectedCategory, 
+                    assignee: selectedAssignee, status: 0, isPlannerTask: false,
+                    createdAt: DateTime.now(),
+                  );
                   await _db.insertTask(newTask);
-                  try {
-                    await Supabase.instance.client.from('tasks').insert({
-                      'title': newTask.title, 'is_completed': newTask.isCompleted, 'due_date': newTask.dueDate?.toIso8601String(),
-                      'category': newTask.category, 'user_id': Supabase.instance.client.auth.currentUser!.id,
-                      'status': newTask.status, 'assignee': newTask.assignee, 'is_planner_task': false,
-                    });
-                  } catch (e) { debugPrint('$e'); }
+                  
+                  final data = {
+                    'title': newTask.title, 'is_completed': newTask.isCompleted, 'due_date': newTask.dueDate?.toIso8601String(),
+                    'category': newTask.category, 'user_id': Supabase.instance.client.auth.currentUser!.id,
+                    'status': newTask.status, 'assignee': newTask.assignee, 'is_planner_task': false,
+                    'created_at': newTask.createdAt?.toIso8601String(),
+                  };
+
+                  if (SyncService.instance.isOnline) {
+                    try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) { debugPrint('$e'); }
+                  } else {
+                    await _db.addToSyncQueue('tasks', 'insert', data, '', '');
+                  }
                 } else {
-                  // Редактирование
                   final updatedTask = taskToEdit.copyWith(title: title, dueDate: selectedDate, category: selectedCategory, assignee: selectedAssignee);
                   await _db.updateTask(updatedTask);
-                  try {
-                    await Supabase.instance.client.from('tasks').update({
-                      'title': updatedTask.title, 'due_date': updatedTask.dueDate?.toIso8601String(),
-                      'category': updatedTask.category, 'assignee': updatedTask.assignee,
-                    }).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
-                  } catch (e) { debugPrint('$e'); }
+
+                  final data = {
+                    'title': updatedTask.title, 'due_date': updatedTask.dueDate?.toIso8601String(),
+                    'category': updatedTask.category, 'assignee': updatedTask.assignee,
+                  };
+
+                  if (SyncService.instance.isOnline) {
+                    try {
+                      await Supabase.instance.client.from('tasks').update(data).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
+                    } catch (e) { debugPrint('$e'); }
+                  } else {
+                    await _db.addToSyncQueue('tasks', 'update', data, 'title', taskToEdit.title);
+                  }
                 }
                 _loadTasks();
               },
@@ -205,9 +266,16 @@ class _TaskListScreenState extends State<TaskListScreen> {
 
   Future<void> _updateTaskStatus(Task updatedTask) async {
     await _db.updateTask(updatedTask);
-    try {
-      await Supabase.instance.client.from('tasks').update({'is_completed': updatedTask.isCompleted, 'status': updatedTask.status}).eq('title', updatedTask.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
-    } catch (e) {}
+
+    final data = {'is_completed': updatedTask.isCompleted, 'status': updatedTask.status};
+
+    if (SyncService.instance.isOnline) {
+      try {
+        await Supabase.instance.client.from('tasks').update(data).eq('title', updatedTask.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
+      } catch (e) {}
+    } else {
+      await _db.addToSyncQueue('tasks', 'update', data, 'title', updatedTask.title);
+    }
     _loadTasks();
   }
 
@@ -218,7 +286,13 @@ class _TaskListScreenState extends State<TaskListScreen> {
   Future<void> _deleteTask(Task task) async {
     if (task.id == null) return;
     await _db.deleteTask(task.id!);
-    try { await Supabase.instance.client.from('tasks').delete().eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
+
+    if (SyncService.instance.isOnline) {
+      try { await Supabase.instance.client.from('tasks').delete().eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
+    } else {
+      await _db.addToSyncQueue('tasks', 'delete', {}, 'title', task.title);
+    }
+    
     setState(() => _tasks.removeWhere((t) => t.id == task.id));
   }
 
@@ -232,30 +306,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
         actions: [
           IconButton(icon: const Icon(Icons.category), onPressed: _showManageCategoriesDialog),
           IconButton(icon: Icon(_isKanbanView ? Icons.view_list : Icons.view_kanban), onPressed: () => setState(() => _isKanbanView = !_isKanbanView)),
-          IconButton(
-            icon: const Icon(Icons.cloud_sync),
-            onPressed: () async {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Скачиваем данные...')));
-              try {
-                final cloudData = await Supabase.instance.client.from('tasks').select();
-                int addedCount = 0;
-                for (var row in cloudData) {
-                  final localTasks = await _db.getAllTasks();
-                  if (!localTasks.any((t) => t.title == row['title'])) {
-                    await _db.insertTask(Task(
-                      title: row['title'], isCompleted: row['is_completed'] ?? false, 
-                      dueDate: row['due_date'] != null ? DateTime.parse(row['due_date']) : null, 
-                      category: row['category'] ?? '', status: row['status'] ?? 0, 
-                      assignee: row['assignee'] ?? '', isPlannerTask: row['is_planner_task'] ?? false
-                    ));
-                    addedCount++;
-                  }
-                }
-                _loadTasks();
-                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Синхронизация завершена! Добавлено: $addedCount')));
-              } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка: $e'))); }
-            },
-          ),
           IconButton(icon: const Icon(Icons.logout), onPressed: () async => await Supabase.instance.client.auth.signOut()),
         ],
         bottom: PreferredSize(
@@ -299,38 +349,22 @@ class _TaskListScreenState extends State<TaskListScreen> {
                             margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                             elevation: 1,
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            // ЗАМЕНИЛИ CheckboxListTile на ListTile
                             child: ListTile(
-                              leading: Checkbox(
-                                value: task.isCompleted,
-                                onChanged: (_) => _toggleTask(task),
-                              ),
-                              // ПЕРЕХОД НА ЭКРАН ДЕТАЛЕЙ
+                              leading: Checkbox(value: task.isCompleted, onChanged: (_) => _toggleTask(task)),
                               onTap: () {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(builder: (context) => TaskDetailsScreen(task: task)),
-                                ).then((_) => _loadTasks()); // Обновляем список при возвращении
+                                Navigator.push(context, MaterialPageRoute(builder: (context) => TaskDetailsScreen(task: task))).then((_) => _loadTasks());
                               },
-                              title: Text(
-                                task.title, 
-                                style: TextStyle(
-                                  decoration: task.isCompleted ? TextDecoration.lineThrough : null, 
-                                  color: task.isCompleted ? Colors.grey : null
-                                )
-                              ),
+                              title: Text(task.title, style: TextStyle(decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey : null)),
                               subtitle: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   if (task.category.isNotEmpty) Text('Категория: ${task.category}', style: const TextStyle(fontSize: 12, color: Colors.blueGrey)),
                                   if (task.assignee.isNotEmpty) Text('Ответственный: ${task.assignee}', style: const TextStyle(fontSize: 12, color: Colors.indigo)),
                                   if (task.dueDate != null) Text('Дедлайн: ${DateFormat('dd.MM.yyyy').format(task.dueDate!)}', style: TextStyle(fontSize: 12, color: isOverdue ? Colors.red.shade900 : Colors.grey, fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal)),
+                                  if (task.createdAt != null) Text('Создано: ${DateFormat('dd.MM.yyyy HH:mm').format(task.createdAt!)}', style: const TextStyle(fontSize: 10, color: Colors.grey)),
                                 ],
                               ),
-                              trailing: IconButton(
-                                icon: const Icon(Icons.edit, size: 20, color: Colors.grey), 
-                                onPressed: () => _showAddEditDialog(task)
-                              ),
+                              trailing: IconButton(icon: const Icon(Icons.edit, size: 20, color: Colors.grey), onPressed: () => _showAddEditDialog(task)),
                             ),
                           ),
                         );

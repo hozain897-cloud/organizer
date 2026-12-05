@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:table_calendar/table_calendar.dart';
@@ -6,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/db_helper.dart';
 import '../models/task.dart';
 import 'day_tasks_screen.dart';
+import '../services/sync_service.dart'; // <-- Импорт синхронизации
 
 class DailyTasksScreen extends StatefulWidget {
   const DailyTasksScreen({super.key});
@@ -18,12 +20,13 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   final DbHelper _db = DbHelper.instance;
   List<Task> _allTasks = [];
   bool _isLoading = true;
-
   DateTime _focusedDay = DateTime.now();
   DateTime? _selectedDay;
   late DateTime _currentWeekStart;
   late List<DateTime> _weekDays;
   bool _isMonthView = true;
+
+  StreamSubscription<List<Map<String, dynamic>>>? _plannerSubscription;
 
   @override
   void initState() {
@@ -33,6 +36,13 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     _updateWeekDays();
     _loadViewPreference();
     _loadTasks();
+    _subscribeToRealtime();
+  }
+
+  @override
+  void dispose() {
+    _plannerSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadViewPreference() async {
@@ -72,6 +82,32 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     });
   }
 
+  void _subscribeToRealtime() {
+    _plannerSubscription?.cancel();
+    _plannerSubscription = Supabase.instance.client
+        .from('tasks')
+        .stream(primaryKey: ['id'])
+        .eq('is_planner_task', true)
+        .listen((data) async {
+          if (!SyncService.instance.isOnline) return; // Если офлайн, не трогаем базу
+
+          final updatedTasks = data.map((json) => Task(
+            id: json['id'],
+            title: json['title'],
+            isCompleted: json['is_completed'] ?? false,
+            dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
+            category: json['category'] ?? '',
+            status: json['status'] ?? 0,
+            assignee: json['assignee'] ?? '',
+            isPlannerTask: true,
+            createdAt: json['created_at'] != null ? DateTime.parse(json['created_at']) : null,
+          )).toList();
+
+          await _db.syncTasks(updatedTasks, true);
+          _loadTasks();
+        });
+  }
+
   List<Task> _getTasksForDay(DateTime day) {
     return _allTasks.where((task) {
       if (task.dueDate == null) return false;
@@ -84,15 +120,20 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   Future<void> _toggleTask(Task task) async {
     final updated = task.copyWith(isCompleted: !task.isCompleted, status: !task.isCompleted ? 2 : 0);
     await _db.updateTask(updated);
-    try {
-      await Supabase.instance.client.from('tasks').update({'is_completed': updated.isCompleted, 'status': updated.status}).eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
-    } catch (e) {}
+
+    final data = {'is_completed': updated.isCompleted, 'status': updated.status};
+
+    if (SyncService.instance.isOnline) {
+      try {
+        await Supabase.instance.client.from('tasks').update(data).eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
+      } catch (e) {}
+    } else {
+      await _db.addToSyncQueue('tasks', 'update', data, 'title', task.title);
+    }
     _loadTasks();
   }
 
-  // Метод для добавления задачи с общей кнопки
   void _showQuickAddTaskDialog() {
-    // Если день не выбран, берем текущий фокус календаря
     final targetDay = _selectedDay ?? _focusedDay;
     
     final controller = TextEditingController();
@@ -113,17 +154,25 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
               if (title.isEmpty) return;
               Navigator.pop(context);
 
-              final newTask = Task(title: title, dueDate: targetDay, status: 0, isPlannerTask: true);
+              final newTask = Task(
+                title: title, dueDate: targetDay, status: 0, isPlannerTask: true,
+                createdAt: DateTime.now(),
+              );
               await _db.insertTask(newTask);
               
-              try {
-                await Supabase.instance.client.from('tasks').insert({
-                  'title': newTask.title, 'is_completed': newTask.isCompleted, 
-                  'due_date': newTask.dueDate?.toIso8601String(), 'category': '',
-                  'user_id': Supabase.instance.client.auth.currentUser!.id, 
-                  'status': newTask.status, 'assignee': '', 'is_planner_task': true,
-                });
-              } catch (e) { debugPrint('$e'); }
+              final data = {
+                'title': newTask.title, 'is_completed': newTask.isCompleted, 
+                'due_date': newTask.dueDate?.toIso8601String(), 'category': '',
+                'user_id': Supabase.instance.client.auth.currentUser!.id, 
+                'status': newTask.status, 'assignee': '', 'is_planner_task': true,
+                'created_at': newTask.createdAt?.toIso8601String(),
+              };
+
+              if (SyncService.instance.isOnline) {
+                try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) { debugPrint('$e'); }
+              } else {
+                await _db.addToSyncQueue('tasks', 'insert', data, '', '');
+              }
               
               _loadTasks();
             },
@@ -141,7 +190,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     ).then((_) => _loadTasks());
   }
 
-  // --- ОТРИСОВКА ЯЧЕЙКИ (БЕЗ ПЛЮСИКА ВНУТРИ) ---
   Widget _buildCalendarCell(BuildContext context, DateTime day, List<Task> dayTasks, {required bool isToday, required bool isSelected}) {
     return GestureDetector(
       onDoubleTap: () => _openFullDayView(day),
@@ -178,7 +226,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
                 },
               ),
             ),
-            // Оставляем только счетчик скрытых задач
             if (dayTasks.length > 2)
               Padding(padding: const EdgeInsets.only(bottom: 2), child: Text('+${dayTasks.length - 2}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 9, color: Colors.grey, fontWeight: FontWeight.bold))),
           ],
@@ -219,8 +266,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
           : _isMonthView
               ? _buildMonthView()
               : _buildWeekView(),
-      
-      // --- ЕДИНАЯ КНОПКА "+" КАК В ДРУГИХ ВКЛАДКАХ ---
       floatingActionButton: FloatingActionButton(
         onPressed: _showQuickAddTaskDialog,
         child: const Icon(Icons.add),

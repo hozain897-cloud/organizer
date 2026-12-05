@@ -6,7 +6,8 @@ class Task {
   final String category;
   final int status;
   final String assignee;
-  final bool isPlannerTask; // <-- Новое поле
+  final bool isPlannerTask;
+  final DateTime? createdAt; // <-- Новое поле
 
   Task({
     this.id,
@@ -16,7 +17,8 @@ class Task {
     this.category = '',
     this.status = 0,
     this.assignee = '',
-    this.isPlannerTask = false, // По умолчанию обычная задача
+    this.isPlannerTask = false,
+    this.createdAt, // <-- По умолчанию null, но при создании будем ставить DateTime.now()
   });
 
   Map<String, dynamic> toMap() {
@@ -29,6 +31,7 @@ class Task {
       'status': status,
       'assignee': assignee,
       'isPlannerTask': isPlannerTask ? 1 : 0,
+      'createdAt': createdAt?.toIso8601String(),
     };
   }
 
@@ -41,7 +44,8 @@ class Task {
       category: map['category'] as String? ?? '',
       status: map['status'] as int? ?? 0,
       assignee: map['assignee'] as String? ?? '',
-      isPlannerTask: (map['isPlannerTask'] as int?) == 1, // <-- Читаем из базы
+      isPlannerTask: (map['isPlannerTask'] as int?) == 1,
+      createdAt: map['createdAt'] != null ? DateTime.parse(map['createdAt'] as String) : null,
     );
   }
 
@@ -54,6 +58,7 @@ class Task {
     int? status,
     String? assignee,
     bool? isPlannerTask,
+    DateTime? createdAt,
   }) {
     return Task(
       id: id ?? this.id,
@@ -64,6 +69,7 @@ class Task {
       status: status ?? this.status,
       assignee: assignee ?? this.assignee,
       isPlannerTask: isPlannerTask ?? this.isPlannerTask,
+      createdAt: createdAt ?? this.createdAt,
     );
   }
 }
