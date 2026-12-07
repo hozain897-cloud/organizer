@@ -1,8 +1,9 @@
 import 'dart:io';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart'; // <-- ДОБАВЛЕН ИМПОРТ
+import 'package:url_launcher/url_launcher.dart';
 import 'package:intl/intl.dart';
 import '../database/db_helper.dart';
 import '../models/task.dart';
@@ -28,17 +29,31 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
   String _newSubtaskAssignee = '';
   DateTime? _newSubtaskDueDate;
 
+  StreamSubscription<SyncEvent>? _syncSub;
+
   @override
   void initState() {
     super.initState();
     _loadData();
+
+    _syncSub = SyncService.instance.dataChanged.listen((event) {
+      if (event.table == SyncTable.subtasks) {
+        _loadData();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _syncSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadData() async {
-    setState(() => _isLoading = true);
+    if (mounted) setState(() => _isLoading = true);
     final subs = await _db.getSubtasksForTask(widget.task.id!);
     final emps = await _db.getAllEmployees();
-    setState(() {
+    if (mounted) setState(() {
       _subtasks = subs;
       _employees = emps;
       _isLoading = false;
@@ -59,14 +74,14 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
     if (title.isEmpty) return;
 
     final newSub = Subtask(
-      taskId: widget.task.id, 
+      taskId: widget.task.id,
       title: title,
       assignee: _newSubtaskAssignee,
       createdAt: DateTime.now(),
       dueDate: _newSubtaskDueDate,
     );
     final savedSub = await _db.insertSubtask(newSub);
-    
+
     setState(() {
       _subtasks.add(savedSub);
       _subtaskController.clear();
@@ -74,22 +89,25 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
       _newSubtaskDueDate = null;
     });
 
+    final data = {
+      'task_id': widget.task.id,
+      'title': title,
+      'is_completed': false,
+      'assignee': savedSub.assignee,
+      'created_at': savedSub.createdAt?.toIso8601String(),
+      'due_date': savedSub.dueDate?.toIso8601String(),
+      'user_id': Supabase.instance.client.auth.currentUser!.id,
+    };
+
     if (SyncService.instance.isOnline) {
       try {
-        await Supabase.instance.client.from('subtasks').insert({
-          'task_id': widget.task.id, 'title': title, 'is_completed': false, 'assignee': savedSub.assignee,
-          'created_at': savedSub.createdAt?.toIso8601String(),
-          'due_date': savedSub.dueDate?.toIso8601String(),
-          'user_id': Supabase.instance.client.auth.currentUser!.id,
-        });
-      } catch (e) { debugPrint('$e'); }
+        await Supabase.instance.client.from('subtasks').insert(data);
+      } catch (e) {
+        debugPrint('$e');
+        await _db.addToSyncQueue('subtasks', 'insert', data, '', '');
+      }
     } else {
-      await _db.addToSyncQueue('subtasks', 'insert', {
-        'task_id': widget.task.id, 'title': title, 'is_completed': false, 'assignee': savedSub.assignee,
-        'created_at': savedSub.createdAt?.toIso8601String(),
-        'due_date': savedSub.dueDate?.toIso8601String(),
-        'user_id': Supabase.instance.client.auth.currentUser!.id,
-      }, '', '');
+      await _db.addToSyncQueue('subtasks', 'insert', data, '', '');
     }
   }
 
@@ -140,11 +158,16 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
 
                 final updated = sub.copyWith(title: newTitle, assignee: selectedAssignee, dueDate: selectedDate);
                 await _db.updateSubtask(updated);
-                
+
+                final data = {
+                  'title': updated.title,
+                  'assignee': updated.assignee,
+                  'due_date': updated.dueDate?.toIso8601String(),
+                };
                 if (SyncService.instance.isOnline) {
-                  try { await Supabase.instance.client.from('subtasks').update({'title': updated.title, 'assignee': updated.assignee, 'due_date': updated.dueDate?.toIso8601String()}).eq('id', sub.id!); } catch (e) { debugPrint('$e'); }
+                  try { await Supabase.instance.client.from('subtasks').update(data).eq('id', sub.id!); } catch (e) { debugPrint('$e'); }
                 } else {
-                  await _db.addToSyncQueue('subtasks', 'update', {'title': updated.title, 'assignee': updated.assignee, 'due_date': updated.dueDate?.toIso8601String()}, 'id', sub.id.toString());
+                  await _db.addToSyncQueue('subtasks', 'update', data, 'id', sub.id.toString());
                 }
                 _loadData();
               },
@@ -159,11 +182,16 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
   Future<void> _toggleSubtask(Subtask subtask) async {
     final updated = subtask.copyWith(isCompleted: !subtask.isCompleted);
     await _db.updateSubtask(updated);
-    setState(() { final index = _subtasks.indexWhere((s) => s.id == subtask.id); if (index != -1) _subtasks[index] = updated; });
+    if (mounted) setState(() {
+      final index = _subtasks.indexWhere((s) => s.id == subtask.id);
+      if (index != -1) _subtasks[index] = updated;
+    });
+
+    final data = {'is_completed': updated.isCompleted};
     if (SyncService.instance.isOnline) {
-      try { await Supabase.instance.client.from('subtasks').update({'is_completed': updated.isCompleted}).eq('id', subtask.id!); } catch (e) {}
+      try { await Supabase.instance.client.from('subtasks').update(data).eq('id', subtask.id!); } catch (e) {}
     } else {
-      await _db.addToSyncQueue('subtasks', 'update', {'is_completed': updated.isCompleted}, 'id', subtask.id.toString());
+      await _db.addToSyncQueue('subtasks', 'update', data, 'id', subtask.id.toString());
     }
   }
 
@@ -177,7 +205,6 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
     }
   }
 
-  // --- НОВЫЙ МЕТОД: ДИАЛОГ ПРОСМОТРА ФАЙЛОВ ---
   void _showFilesDialog(Subtask sub) {
     showDialog(
       context: context,
@@ -190,7 +217,6 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
             itemCount: sub.reportFiles.length,
             itemBuilder: (context, index) {
               final url = sub.reportFiles[index];
-              // Пытаемся выделить имя файла из URL (последний сегмент)
               String fileName = 'Файл ${index + 1}';
               try {
                 fileName = Uri.parse(url).pathSegments.last;
@@ -214,9 +240,7 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
             },
           ),
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Закрыть')),
-        ],
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Закрыть'))],
       ),
     );
   }
@@ -260,7 +284,8 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                   if (pickedFiles.isNotEmpty && SyncService.instance.isOnline) {
                     for (var file in pickedFiles) {
                       try {
-                        final path = file.path; if (path == null) continue;
+                        final path = file.path;
+                        if (path == null) continue;
                         final ext = file.name.split('.').last;
                         final fileName = '${DateTime.now().millisecondsSinceEpoch}.$ext';
                         final storagePath = '${Supabase.instance.client.auth.currentUser!.id}/${subtask.id}/$fileName';
@@ -271,10 +296,16 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                   }
                   final updated = subtask.copyWith(reportText: textController.text.trim(), reportFiles: finalUrls, reportCreatedAt: DateTime.now());
                   await _db.updateSubtask(updated);
+
+                  final data = {
+                    'report_text': updated.reportText,
+                    'report_files': updated.reportFiles,
+                    'report_created_at': updated.reportCreatedAt?.toIso8601String(),
+                  };
                   if (SyncService.instance.isOnline) {
-                    try { await Supabase.instance.client.from('subtasks').update({'report_text': updated.reportText, 'report_files': updated.reportFiles, 'report_created_at': updated.reportCreatedAt?.toIso8601String()}).eq('id', subtask.id!); } catch (e) {}
+                    try { await Supabase.instance.client.from('subtasks').update(data).eq('id', subtask.id!); } catch (e) {}
                   } else {
-                    await _db.addToSyncQueue('subtasks', 'update', {'report_text': updated.reportText, 'report_files': updated.reportFiles, 'report_created_at': updated.reportCreatedAt?.toIso8601String()}, 'id', subtask.id.toString());
+                    await _db.addToSyncQueue('subtasks', 'update', data, 'id', subtask.id.toString());
                   }
                   _loadData();
                   if (mounted) Navigator.pop(context);
@@ -301,13 +332,12 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
               children: [
                 if (widget.task.category.isNotEmpty) Text('Категория: ${widget.task.category}'),
                 if (widget.task.assignee.isNotEmpty) Text('Ответственный: ${widget.task.assignee}'),
-                if (widget.task.dueDate != null) 
-                  Text('Дедлайн: ${DateFormat('dd/MM/yyyy').format(widget.task.dueDate!)}'),
+                if (widget.task.dueDate != null) Text('Дедлайн: ${DateFormat('dd/MM/yyyy').format(widget.task.dueDate!)}'),
               ],
             ),
           ),
           const Padding(padding: EdgeInsets.all(16.0), child: Text('Подзадачи (Чек-лист)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
-          
+
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16.0),
             child: Column(
@@ -368,45 +398,39 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                               children: [
                                 // ФОН (Закрашивание)
                                 Positioned.fill(
-                                  child: FractionallySizedBox(
-                                    alignment: Alignment.centerLeft,
-                                    widthFactor: progress,
-                                    child: Container(
-                                      color: isOverdue ? Colors.red.shade200.withOpacity(0.6) : Colors.red.shade100.withOpacity(0.4),
-                                    ),
-                                  ),
+                                  child: sub.isCompleted
+                                      // ВЫПОЛНЕНО → светло-зеленый
+                                      ? Container(color: Colors.green.shade100.withOpacity(0.5))
+                                      // НЕ ВЫПОЛНЕНО → красный прогресс
+                                      : FractionallySizedBox(
+                                          alignment: Alignment.centerLeft,
+                                          widthFactor: progress,
+                                          child: Container(
+                                            color: isOverdue ? Colors.red.shade200.withOpacity(0.6) : Colors.red.shade100.withOpacity(0.4),
+                                          ),
+                                        ),
                                 ),
-                                
-                                // КОНТЕНТ
                                 Padding(
                                   padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 8.0),
                                   child: Row(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      // 1. Чекбокс и Дата создания
                                       Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           SizedBox(height: 24, child: Checkbox(value: sub.isCompleted, onChanged: (_) => _toggleSubtask(sub), materialTapTargetSize: MaterialTapTargetSize.shrinkWrap)),
-                                          Text(
-                                            sub.createdAt != null ? DateFormat('dd.MM.yyyy').format(sub.createdAt!) : '--.--.----', 
-                                            style: const TextStyle(fontSize: 9, color: Colors.grey)
-                                          ),
+                                          Text(sub.createdAt != null ? DateFormat('dd.MM.yyyy').format(sub.createdAt!) : '--.--.----', style: const TextStyle(fontSize: 9, color: Colors.grey)),
                                         ],
                                       ),
                                       const SizedBox(width: 8),
-
-                                      // 2. Название, Ответственный, Дата отчета + Текст отчета, Файлы
                                       Expanded(
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
                                             Text(sub.title, style: TextStyle(fontSize: 15, decoration: sub.isCompleted ? TextDecoration.lineThrough : null, color: sub.isCompleted ? Colors.grey : Colors.black87)),
                                             const SizedBox(height: 2),
-                                            
                                             if (sub.assignee.isNotEmpty)
                                               Text(sub.assignee, style: const TextStyle(fontSize: 11, color: Colors.indigo)),
-                                            
                                             if (sub.reportCreatedAt != null || sub.reportText.isNotEmpty)
                                               Padding(
                                                 padding: const EdgeInsets.only(top: 2.0),
@@ -414,64 +438,36 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                                                   crossAxisAlignment: CrossAxisAlignment.start,
                                                   children: [
                                                     if (sub.reportCreatedAt != null)
-                                                      Text(
-                                                        DateFormat('dd.MM.yyyy').format(sub.reportCreatedAt!), 
-                                                        style: const TextStyle(fontSize: 11, color: Colors.green, fontWeight: FontWeight.bold)
-                                                      ),
+                                                      Text(DateFormat('dd.MM.yyyy').format(sub.reportCreatedAt!), style: const TextStyle(fontSize: 11, color: Colors.green, fontWeight: FontWeight.bold)),
                                                     if (sub.reportCreatedAt != null && sub.reportText.isNotEmpty)
                                                       const SizedBox(width: 8),
                                                     if (sub.reportText.isNotEmpty)
                                                       Expanded(
-                                                        child: Text(
-                                                          sub.reportText, 
-                                                          style: const TextStyle(fontSize: 12, color: Colors.green),
-                                                          maxLines: 2, 
-                                                          overflow: TextOverflow.ellipsis
-                                                        ),
+                                                        child: Text(sub.reportText, style: const TextStyle(fontSize: 12, color: Colors.green), maxLines: 2, overflow: TextOverflow.ellipsis),
                                                       ),
                                                   ],
                                                 ),
                                               ),
-
-                                            // СДЕЛАЛИ КЛИКАБЕЛЬНЫМ
                                             if (sub.reportFiles.isNotEmpty)
                                               InkWell(
                                                 onTap: () => _showFilesDialog(sub),
                                                 child: Text(
-                                                  '📎 Файлов: ${sub.reportFiles.length} (посмотреть)', 
-                                                  style: const TextStyle(
-                                                    fontSize: 11, 
-                                                    color: Colors.blue, 
-                                                    decoration: TextDecoration.underline
-                                                  )
+                                                  '📎 Файлов: ${sub.reportFiles.length} (посмотреть)',
+                                                  style: const TextStyle(fontSize: 11, color: Colors.blue, decoration: TextDecoration.underline),
                                                 ),
                                               ),
                                           ],
                                         ),
                                       ),
-
-                                      // 3. Кнопки и Дедлайн
                                       Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              IconButton(
-                                                icon: const Icon(Icons.edit, color: Colors.blueGrey, size: 20),
-                                                tooltip: 'Редактировать подзадачу',
-                                                onPressed: () => _showEditSubtaskDialog(sub),
-                                              ),
-                                              IconButton(
-                                                icon: const Icon(Icons.note_add, color: Colors.orange, size: 20),
-                                                tooltip: 'Добавить отчет',
-                                                onPressed: () => _showReportDialog(sub),
-                                              ),
-                                              IconButton(
-                                                icon: const Icon(Icons.delete, color: Colors.red, size: 20),
-                                                tooltip: 'Удалить',
-                                                onPressed: () => _deleteSubtask(sub),
-                                              ),
+                                              IconButton(icon: const Icon(Icons.edit, color: Colors.blueGrey, size: 20), tooltip: 'Редактировать подзадачу', onPressed: () => _showEditSubtaskDialog(sub)),
+                                              IconButton(icon: const Icon(Icons.note_add, color: Colors.orange, size: 20), tooltip: 'Добавить отчет', onPressed: () => _showReportDialog(sub)),
+                                              IconButton(icon: const Icon(Icons.delete, color: Colors.red, size: 20), tooltip: 'Удалить', onPressed: () => _deleteSubtask(sub)),
                                             ],
                                           ),
                                           Text(

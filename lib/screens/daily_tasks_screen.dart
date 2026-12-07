@@ -7,7 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../database/db_helper.dart';
 import '../models/task.dart';
 import 'day_tasks_screen.dart';
-import '../services/sync_service.dart'; // <-- Импорт синхронизации
+import '../services/sync_service.dart';
 
 class DailyTasksScreen extends StatefulWidget {
   const DailyTasksScreen({super.key});
@@ -26,7 +26,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   late List<DateTime> _weekDays;
   bool _isMonthView = true;
 
-  StreamSubscription<List<Map<String, dynamic>>>? _plannerSubscription;
+  StreamSubscription<SyncEvent>? _syncSub;
 
   @override
   void initState() {
@@ -36,20 +36,27 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     _updateWeekDays();
     _loadViewPreference();
     _loadTasks();
-    _subscribeToRealtime();
+
+    _syncSub = SyncService.instance.dataChanged.listen((event) {
+      if (event.table == SyncTable.tasks) {
+        _loadTasks();
+      }
+    });
   }
 
   @override
   void dispose() {
-    _plannerSubscription?.cancel();
+    _syncSub?.cancel();
     super.dispose();
   }
 
   Future<void> _loadViewPreference() async {
     final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _isMonthView = prefs.getBool('isMonthView') ?? true;
-    });
+    if (mounted) {
+      setState(() {
+        _isMonthView = prefs.getBool('isMonthView') ?? true;
+      });
+    }
   }
 
   Future<void> _toggleView() async {
@@ -74,59 +81,64 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   void _goToCurrentWeek() => setState(() { _currentWeekStart = _getStartOfWeek(DateTime.now()); _updateWeekDays(); });
 
   Future<void> _loadTasks() async {
-    setState(() => _isLoading = true);
+    if (mounted) setState(() => _isLoading = true);
     final tasks = await _db.getAllTasks(isPlannerTask: true);
-    setState(() {
+    if (mounted) setState(() {
       _allTasks = tasks;
       _isLoading = false;
     });
   }
 
-  void _subscribeToRealtime() {
-    _plannerSubscription?.cancel();
-    _plannerSubscription = Supabase.instance.client
-        .from('tasks')
-        .stream(primaryKey: ['id'])
-        .eq('is_planner_task', true)
-        .listen((data) async {
-          if (!SyncService.instance.isOnline) return; // Если офлайн, не трогаем базу
-
-          final updatedTasks = data.map((json) => Task(
-            id: json['id'],
-            title: json['title'],
-            isCompleted: json['is_completed'] ?? false,
-            dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
-            category: json['category'] ?? '',
-            status: json['status'] ?? 0,
-            assignee: json['assignee'] ?? '',
-            isPlannerTask: true,
-            createdAt: json['created_at'] != null ? DateTime.parse(json['created_at']) : null,
-          )).toList();
-
-          await _db.syncTasks(updatedTasks, true);
-          _loadTasks();
-        });
+  Future<void> _manualSync() async {
+    if (!SyncService.instance.isOnline) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета')));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Синхронизация...')));
+    await SyncService.instance.pullSubtasks();
+    try {
+      final cloudTasks = await Supabase.instance.client.from('tasks').select();
+      final plannerTasks = cloudTasks
+          .where((json) => json['is_planner_task'] == true)
+          .map((json) => Task(
+                id: json['id'],
+                title: json['title'],
+                isCompleted: json['is_completed'] ?? false,
+                dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
+                category: json['category'] ?? '',
+                status: json['status'] ?? 0,
+                assignee: json['assignee'] ?? '',
+                isPlannerTask: true,
+                createdAt: json['created_at'] != null ? DateTime.parse(json['created_at']) : null,
+              ))
+          .toList();
+      await _db.syncTasks(plannerTasks, true);
+      _loadTasks();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Обновлено задач планера: ${plannerTasks.length}')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка: $e')));
+      }
+    }
   }
 
   List<Task> _getTasksForDay(DateTime day) {
     return _allTasks.where((task) {
       if (task.dueDate == null) return false;
       return task.dueDate!.year == day.year &&
-             task.dueDate!.month == day.month &&
-             task.dueDate!.day == day.day;
+          task.dueDate!.month == day.month &&
+          task.dueDate!.day == day.day;
     }).toList();
   }
 
   Future<void> _toggleTask(Task task) async {
     final updated = task.copyWith(isCompleted: !task.isCompleted, status: !task.isCompleted ? 2 : 0);
     await _db.updateTask(updated);
-
     final data = {'is_completed': updated.isCompleted, 'status': updated.status};
-
     if (SyncService.instance.isOnline) {
-      try {
-        await Supabase.instance.client.from('tasks').update(data).eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
-      } catch (e) {}
+      try { await Supabase.instance.client.from('tasks').update(data).eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
     } else {
       await _db.addToSyncQueue('tasks', 'update', data, 'title', task.title);
     }
@@ -135,7 +147,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
 
   void _showQuickAddTaskDialog() {
     final targetDay = _selectedDay ?? _focusedDay;
-    
     final controller = TextEditingController();
     showDialog(
       context: context,
@@ -155,25 +166,32 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
               Navigator.pop(context);
 
               final newTask = Task(
-                title: title, dueDate: targetDay, status: 0, isPlannerTask: true,
+                title: title,
+                dueDate: targetDay,
+                status: 0,
+                isPlannerTask: true,
                 createdAt: DateTime.now(),
               );
               await _db.insertTask(newTask);
-              
               final data = {
-                'title': newTask.title, 'is_completed': newTask.isCompleted, 
-                'due_date': newTask.dueDate?.toIso8601String(), 'category': '',
-                'user_id': Supabase.instance.client.auth.currentUser!.id, 
-                'status': newTask.status, 'assignee': '', 'is_planner_task': true,
+                'title': newTask.title,
+                'is_completed': newTask.isCompleted,
+                'due_date': newTask.dueDate?.toIso8601String(),
+                'category': '',
+                'user_id': Supabase.instance.client.auth.currentUser!.id,
+                'status': newTask.status,
+                'assignee': '',
+                'is_planner_task': true,
                 'created_at': newTask.createdAt?.toIso8601String(),
               };
-
               if (SyncService.instance.isOnline) {
-                try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) { debugPrint('$e'); }
+                try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) {
+                  debugPrint('$e');
+                  await _db.addToSyncQueue('tasks', 'insert', data, '', '');
+                }
               } else {
                 await _db.addToSyncQueue('tasks', 'insert', data, '', '');
               }
-              
               _loadTasks();
             },
             child: const Text('Добавить'),
@@ -184,10 +202,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   }
 
   void _openFullDayView(DateTime day) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => DayTasksScreen(day: day)),
-    ).then((_) => _loadTasks());
+    Navigator.push(context, MaterialPageRoute(builder: (context) => DayTasksScreen(day: day))).then((_) => _loadTasks());
   }
 
   Widget _buildCalendarCell(BuildContext context, DateTime day, List<Task> dayTasks, {required bool isToday, required bool isSelected}) {
@@ -240,7 +255,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
       appBar: AppBar(
         centerTitle: true,
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        title: _isMonthView 
+        title: _isMonthView
             ? const Text('Планер (Месяц)')
             : Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -252,6 +267,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
                 ],
               ),
         actions: [
+          IconButton(icon: const Icon(Icons.cloud_sync), tooltip: 'Синхронизировать', onPressed: _manualSync),
           IconButton(
             icon: Icon(_isMonthView ? Icons.view_week : Icons.calendar_view_month),
             tooltip: _isMonthView ? 'Вид: Неделя' : 'Вид: Месяц',
@@ -281,7 +297,8 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
         focusedDay: _focusedDay,
         selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
         locale: 'ru_RU',
-        rowHeight: 90, 
+        startingDayOfWeek: StartingDayOfWeek.monday,
+        rowHeight: 90,
         headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         calendarStyle: const CalendarStyle(outsideDaysVisible: false),
         calendarBuilders: CalendarBuilders(
@@ -290,9 +307,14 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
           selectedBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: true),
         ),
         onDaySelected: (selectedDay, focusedDay) {
-          setState(() { _selectedDay = selectedDay; _focusedDay = focusedDay; });
+          setState(() {
+            _selectedDay = selectedDay;
+            _focusedDay = focusedDay;
+          });
         },
-        onPageChanged: (focusedDay) { _focusedDay = focusedDay; },
+        onPageChanged: (focusedDay) {
+          _focusedDay = focusedDay;
+        },
       ),
     );
   }

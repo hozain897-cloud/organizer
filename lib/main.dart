@@ -4,20 +4,18 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'screens/main_screen.dart';
 import 'screens/auth_screen.dart';
 import 'screens/lock_screen.dart';
-import 'screens/settings_screen.dart';
 import 'services/sync_service.dart';
 import 'services/lock_service.dart';
+import 'services/settings_service.dart'; // <-- новый импорт
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
   await Supabase.initialize(
     url: 'https://dayxlubknzkeizrfxjri.supabase.co',
-    anonKey: 'sb_publishable_FvF70-1_PFd_MuxoXiSaTA_Pk1lAEip', // <-- ВСТАВЬТЕ ВАШ КЛЮЧ
+    anonKey: 'sb_publishable_FvF70-1_PFd_MuxoXiSaTA_Pk1lAEip', // <-- ВАШ КЛЮЧ
   );
-
   SyncService.instance.init();
-
+  await SettingsService.instance.loadFromCache(); // <-- грузим кэш до запуска
   runApp(const OrganizerApp());
 }
 
@@ -74,7 +72,6 @@ class AuthGate extends StatelessWidget {
   }
 }
 
-// Промежуточный виджет: проверяет, нужна ли блокировка
 class LockGate extends StatefulWidget {
   const LockGate({super.key});
 
@@ -92,10 +89,13 @@ class _LockGateState extends State<LockGate> {
   }
 
   Future<void> _check() async {
+    // Загружаем настройки из облака при наличии сессии
+    SettingsService.instance.loadFromCloud();
+
     final method = await LockService.instance.getMethod();
-    setState(() {
-      _needsLock = method != LockMethod.none && !LockService.isUnlocked;
-    });
+    if (mounted) {
+      setState(() => _needsLock = method != LockMethod.none && !LockService.isUnlocked);
+    }
   }
 
   @override

@@ -24,8 +24,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
   bool _isKanbanView = false;
   List<String> _categories = [];
   String _currentFilter = 'Все';
+  String _currentAssigneeFilter = 'Все'; // <-- НОВЫЙ ФИЛЬТР
 
-  StreamSubscription<List<Map<String, dynamic>>>? _tasksSubscription;
+  StreamSubscription<SyncEvent>? _syncSub;
 
   @override
   void initState() {
@@ -33,74 +34,117 @@ class _TaskListScreenState extends State<TaskListScreen> {
     _loadCategories();
     _loadEmployees();
     _loadTasks();
-    _subscribeToRealtime();
+
+    _syncSub = SyncService.instance.dataChanged.listen((event) {
+      if (!mounted) return;
+      if (event.table == SyncTable.tasks || event.table == SyncTable.categories) {
+        _loadCategories();
+        _loadTasks();
+      } else if (event.table == SyncTable.employees) {
+        _loadEmployees();
+      }
+    });
   }
 
   @override
   void dispose() {
-    _tasksSubscription?.cancel();
+    _syncSub?.cancel();
     super.dispose();
   }
 
   Future<void> _loadCategories() async {
     final cats = await _db.getAllCategories();
-    setState(() => _categories = cats);
+    if (mounted) setState(() => _categories = cats);
   }
 
   Future<void> _loadEmployees() async {
     final emps = await _db.getAllEmployees();
-    setState(() => _employees = emps);
+    if (mounted) setState(() => _employees = emps);
   }
 
   Future<void> _loadTasks() async {
-    setState(() => _isLoading = true);
+    if (mounted) setState(() => _isLoading = true);
     final tasks = await _db.getAllTasks(
       categoryFilter: _currentFilter == 'Все' ? null : _currentFilter,
+      assigneeFilter: _currentAssigneeFilter == 'Все' ? null : _currentAssigneeFilter, // <-- ПЕРЕДАЕМ ФИЛЬТР
       isPlannerTask: false,
     );
-    setState(() {
+    if (mounted) setState(() {
       _tasks = tasks;
       _isLoading = false;
     });
   }
 
-  void _subscribeToRealtime() {
-    _tasksSubscription?.cancel();
-    _tasksSubscription = Supabase.instance.client
-        .from('tasks')
-        .stream(primaryKey: ['id'])
-        .eq('is_planner_task', false)
-        .listen((data) async {
-          if (!SyncService.instance.isOnline) return;
-
-          final updatedTasks = data.map((json) => Task(
-            id: json['id'],
-            title: json['title'],
-            isCompleted: json['is_completed'] ?? false,
-            dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
-            category: json['category'] ?? '',
-            status: json['status'] ?? 0,
-            assignee: json['assignee'] ?? '',
-            isPlannerTask: false,
-            createdAt: json['created_at'] != null ? DateTime.parse(json['created_at']) : null,
-          )).toList();
-
-          await _db.syncTasks(updatedTasks, false);
-          _loadTasks();
-        });
+  Future<void> _manualSyncTasks() async {
+    if (!SyncService.instance.isOnline) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета')));
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Синхронизация задач...')));
+    try {
+      await SyncService.instance.pullCategories();
+      final cloudTasks = await Supabase.instance.client.from('tasks').select();
+      final regularTasks = cloudTasks
+          .where((json) => json['is_planner_task'] != true)
+          .map((json) => Task(
+                id: json['id'],
+                title: json['title'],
+                isCompleted: json['is_completed'] ?? false,
+                dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
+                category: json['category'] ?? '',
+                status: json['status'] ?? 0,
+                assignee: json['assignee'] ?? '',
+                isPlannerTask: false,
+                createdAt: json['created_at'] != null ? DateTime.parse(json['created_at']) : null,
+              ))
+          .toList();
+      await _db.syncTasks(regularTasks, false);
+      await _loadCategories();
+      await _loadTasks();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Обновлено задач: ${regularTasks.length}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка: $e')));
+      }
+    }
   }
 
   double _calculateProgress(Task task) {
     if (task.isCompleted) return 1.0;
     if (task.createdAt == null || task.dueDate == null) return 0.0;
-
     final totalSeconds = task.dueDate!.difference(task.createdAt!).inSeconds;
     if (totalSeconds <= 0) return 1.0;
-
     final elapsedSeconds = DateTime.now().difference(task.createdAt!).inSeconds;
-    final progress = elapsedSeconds / totalSeconds;
+    return (elapsedSeconds / totalSeconds).clamp(0.0, 1.0);
+  }
 
-    return progress.clamp(0.0, 1.0);
+  // --- МЕНЮ ФИЛЬТРА ПО ОТВЕТСТВЕННЫМ ---
+  Widget _buildAssigneeFilterMenu() {
+    return PopupMenuButton<String>(
+      icon: Icon(
+        Icons.person_search,
+        color: _currentAssigneeFilter == 'Все' ? null : Colors.indigo,
+      ),
+      tooltip: 'Фильтр по ответственному',
+      onSelected: (value) {
+        setState(() => _currentAssigneeFilter = value);
+        _loadTasks();
+      },
+      itemBuilder: (context) => [
+        const PopupMenuItem(
+          value: 'Все',
+          child: Text('Все ответственные'),
+        ),
+        ..._employees.map((e) => PopupMenuItem(
+              value: e.name,
+              child: Text(e.name),
+            )),
+      ],
+    );
   }
 
   void _showManageCategoriesDialog() {
@@ -123,29 +167,17 @@ class _TaskListScreenState extends State<TaskListScreen> {
                       onPressed: () async {
                         final name = catController.text.trim();
                         if (name.isEmpty) return;
-
-                        if (_categories.contains(name)) {
-                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Такая категория уже есть')));
-                          return;
-                        }
-
+                        if (_categories.contains(name)) return;
                         final success = await _db.insertCategory(name);
                         if (success) {
-                          setState(() => _categories.add(name)); // Мгновенно обновляем список на экране
+                          setState(() => _categories.add(name));
                           setStateDialog(() {});
                           catController.clear();
-
                           if (SyncService.instance.isOnline) {
-                            try { 
-                              await Supabase.instance.client.from('categories').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); 
-                            } catch (e) {
-                              debugPrint('Ошибка синхронизации категории: $e');
-                            }
+                            try { await Supabase.instance.client.from('categories').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) { debugPrint('$e'); }
                           } else {
                             await _db.addToSyncQueue('categories', 'insert', {'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}, '', '');
                           }
-                        } else {
-                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ошибка добавления категории')));
                         }
                       },
                     ),
@@ -153,30 +185,31 @@ class _TaskListScreenState extends State<TaskListScreen> {
                 ),
                 const Divider(),
                 Expanded(
-                  child: _categories.isEmpty ? const Center(child: Text('Нет категорий')) : ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _categories.length,
-                    itemBuilder: (context, index) {
-                      final cat = _categories[index];
-                      return ListTile(
-                        title: Text(cat),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete, color: Colors.red),
-                          onPressed: () async {
-                            await _db.deleteCategory(cat);
-                            setState(() => _categories.remove(cat));
-                            setStateDialog(() {});
-                            
-                            if (SyncService.instance.isOnline) {
-                              try { await Supabase.instance.client.from('categories').delete().eq('name', cat).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
-                            } else {
-                              await _db.addToSyncQueue('categories', 'delete', {}, 'name', cat);
-                            }
+                  child: _categories.isEmpty
+                      ? const Center(child: Text('Нет категорий'))
+                      : ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: _categories.length,
+                          itemBuilder: (context, index) {
+                            final cat = _categories[index];
+                            return ListTile(
+                              title: Text(cat),
+                              trailing: IconButton(
+                                icon: const Icon(Icons.delete, color: Colors.red),
+                                onPressed: () async {
+                                  await _db.deleteCategory(cat);
+                                  setState(() => _categories.remove(cat));
+                                  setStateDialog(() {});
+                                  if (SyncService.instance.isOnline) {
+                                    try { await Supabase.instance.client.from('categories').delete().eq('name', cat).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
+                                  } else {
+                                    await _db.addToSyncQueue('categories', 'delete', {}, 'name', cat);
+                                  }
+                                },
+                              ),
+                            );
                           },
                         ),
-                      );
-                    },
-                  ),
                 ),
               ],
             ),
@@ -190,7 +223,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
   void _showAddEditDialog([Task? taskToEdit]) {
     final titleController = TextEditingController(text: taskToEdit?.title ?? '');
     DateTime? selectedDate = taskToEdit?.dueDate;
-    
     String selectedCategory = (taskToEdit?.category ?? '').trim();
     String selectedAssignee = (taskToEdit?.assignee ?? '').trim();
 
@@ -253,37 +285,45 @@ class _TaskListScreenState extends State<TaskListScreen> {
 
                 if (taskToEdit == null) {
                   final newTask = Task(
-                    title: title, dueDate: selectedDate, category: selectedCategory, 
-                    assignee: selectedAssignee, status: 0, isPlannerTask: false,
+                    title: title,
+                    dueDate: selectedDate,
+                    category: selectedCategory,
+                    assignee: selectedAssignee,
+                    status: 0,
+                    isPlannerTask: false,
                     createdAt: DateTime.now(),
                   );
                   await _db.insertTask(newTask);
-                  
                   final data = {
-                    'title': newTask.title, 'is_completed': newTask.isCompleted, 'due_date': newTask.dueDate?.toIso8601String(),
-                    'category': newTask.category, 'user_id': Supabase.instance.client.auth.currentUser!.id,
-                    'status': newTask.status, 'assignee': newTask.assignee, 'is_planner_task': false,
+                    'title': newTask.title,
+                    'is_completed': newTask.isCompleted,
+                    'due_date': newTask.dueDate?.toIso8601String(),
+                    'category': newTask.category,
+                    'user_id': Supabase.instance.client.auth.currentUser!.id,
+                    'status': newTask.status,
+                    'assignee': newTask.assignee,
+                    'is_planner_task': false,
                     'created_at': newTask.createdAt?.toIso8601String(),
                   };
-
                   if (SyncService.instance.isOnline) {
-                    try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) { debugPrint('$e'); }
+                    try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) {
+                      debugPrint('$e');
+                      await _db.addToSyncQueue('tasks', 'insert', data, '', '');
+                    }
                   } else {
                     await _db.addToSyncQueue('tasks', 'insert', data, '', '');
                   }
                 } else {
                   final updatedTask = taskToEdit.copyWith(title: title, dueDate: selectedDate, category: selectedCategory, assignee: selectedAssignee);
                   await _db.updateTask(updatedTask);
-
                   final data = {
-                    'title': updatedTask.title, 'due_date': updatedTask.dueDate?.toIso8601String(),
-                    'category': updatedTask.category, 'assignee': updatedTask.assignee,
+                    'title': updatedTask.title,
+                    'due_date': updatedTask.dueDate?.toIso8601String(),
+                    'category': updatedTask.category,
+                    'assignee': updatedTask.assignee,
                   };
-
                   if (SyncService.instance.isOnline) {
-                    try {
-                      await Supabase.instance.client.from('tasks').update(data).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
-                    } catch (e) { debugPrint('$e'); }
+                    try { await Supabase.instance.client.from('tasks').update(data).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) { debugPrint('$e'); }
                   } else {
                     await _db.addToSyncQueue('tasks', 'update', data, 'title', taskToEdit.title);
                   }
@@ -300,13 +340,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
 
   Future<void> _updateTaskStatus(Task updatedTask) async {
     await _db.updateTask(updatedTask);
-
     final data = {'is_completed': updatedTask.isCompleted, 'status': updatedTask.status};
-
     if (SyncService.instance.isOnline) {
-      try {
-        await Supabase.instance.client.from('tasks').update(data).eq('title', updatedTask.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id);
-      } catch (e) {}
+      try { await Supabase.instance.client.from('tasks').update(data).eq('title', updatedTask.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
     } else {
       await _db.addToSyncQueue('tasks', 'update', data, 'title', updatedTask.title);
     }
@@ -320,13 +356,11 @@ class _TaskListScreenState extends State<TaskListScreen> {
   Future<void> _deleteTask(Task task) async {
     if (task.id == null) return;
     await _db.deleteTask(task.id!);
-
     if (SyncService.instance.isOnline) {
       try { await Supabase.instance.client.from('tasks').delete().eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
     } else {
       await _db.addToSyncQueue('tasks', 'delete', {}, 'title', task.title);
     }
-    
     setState(() => _tasks.removeWhere((t) => t.id == task.id));
   }
 
@@ -338,6 +372,8 @@ class _TaskListScreenState extends State<TaskListScreen> {
         centerTitle: true,
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
+          _buildAssigneeFilterMenu(), // <-- Кнопка фильтра
+          IconButton(icon: const Icon(Icons.cloud_sync), tooltip: 'Синхронизировать', onPressed: _manualSyncTasks),
           IconButton(icon: const Icon(Icons.category), onPressed: _showManageCategoriesDialog),
           IconButton(icon: Icon(_isKanbanView ? Icons.view_list : Icons.view_kanban), onPressed: () => setState(() => _isKanbanView = !_isKanbanView)),
           IconButton(icon: const Icon(Icons.logout), onPressed: () async => await Supabase.instance.client.auth.signOut()),
@@ -352,8 +388,14 @@ class _TaskListScreenState extends State<TaskListScreen> {
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: ChoiceChip(
-                    label: Text(cat), selected: _currentFilter == cat,
-                    onSelected: (selected) { if (selected) { setState(() => _currentFilter = cat); _loadTasks(); } },
+                    label: Text(cat),
+                    selected: _currentFilter == cat,
+                    onSelected: (selected) {
+                      if (selected) {
+                        setState(() => _currentFilter = cat);
+                        _loadTasks();
+                      }
+                    },
                   ),
                 );
               }).toList(),
@@ -379,11 +421,11 @@ class _TaskListScreenState extends State<TaskListScreen> {
                           key: ValueKey(task.id),
                           direction: DismissDirection.endToStart,
                           background: Container(
-                            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4), 
-                            decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(12)), 
-                            alignment: Alignment.centerRight, 
-                            padding: const EdgeInsets.only(right: 20), 
-                            child: const Icon(Icons.delete, color: Colors.white)
+                            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                            decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(12)),
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.only(right: 20),
+                            child: const Icon(Icons.delete, color: Colors.white),
                           ),
                           onDismissed: (_) => _deleteTask(task),
                           child: Card(
@@ -395,47 +437,31 @@ class _TaskListScreenState extends State<TaskListScreen> {
                               children: [
                                 // ФОН (Закрашивание)
                                 Positioned.fill(
-                                  child: FractionallySizedBox(
-                                    alignment: Alignment.centerLeft,
-                                    widthFactor: progress,
-                                    child: Container(
-                                      color: isOverdue 
-                                          ? Colors.red.shade200.withOpacity(0.6) 
-                                          : Colors.red.shade100.withOpacity(0.4),
-                                    ),
-                                  ),
+                                  child: task.isCompleted
+                                      // ВЫПОЛНЕНО → светло-зеленый
+                                      ? Container(color: Colors.green.shade100.withOpacity(0.5))
+                                      // НЕ ВЫПОЛНЕНО → красный прогресс
+                                      : FractionallySizedBox(
+                                          alignment: Alignment.centerLeft,
+                                          widthFactor: progress,
+                                          child: Container(
+                                            color: isOverdue ? Colors.red.shade200.withOpacity(0.6) : Colors.red.shade100.withOpacity(0.4),
+                                          ),
+                                        ),
                                 ),
-                                
-                                // КОНТЕНТ
                                 Padding(
                                   padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 8.0),
                                   child: Row(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      // 1. Чекбокс и Дата создания
                                       Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          SizedBox(
-                                            height: 24,
-                                            child: Checkbox(
-                                              value: task.isCompleted, 
-                                              onChanged: (_) => _toggleTask(task),
-                                              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                            ),
-                                          ),
-                                          Text(
-                                            task.createdAt != null 
-                                                ? DateFormat('dd.MM.yyyy').format(task.createdAt!) 
-                                                : '--.--.----',
-                                            style: const TextStyle(fontSize: 9, color: Colors.grey),
-                                          ),
+                                          SizedBox(height: 24, child: Checkbox(value: task.isCompleted, onChanged: (_) => _toggleTask(task), materialTapTargetSize: MaterialTapTargetSize.shrinkWrap)),
+                                          Text(task.createdAt != null ? DateFormat('dd.MM.yyyy').format(task.createdAt!) : '--.--.----', style: const TextStyle(fontSize: 9, color: Colors.grey)),
                                         ],
                                       ),
-                                      
                                       const SizedBox(width: 8),
-
-                                      // 2. Название, Категория и Ответственный
                                       Expanded(
                                         child: InkWell(
                                           onTap: () {
@@ -446,23 +472,13 @@ class _TaskListScreenState extends State<TaskListScreen> {
                                             child: Column(
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
-                                                Text(
-                                                  task.title, 
-                                                  style: TextStyle(
-                                                    fontSize: 15,
-                                                    decoration: task.isCompleted ? TextDecoration.lineThrough : null, 
-                                                    color: task.isCompleted ? Colors.grey : Colors.black87
-                                                  )
-                                                ),
+                                                Text(task.title, style: TextStyle(fontSize: 15, decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey : Colors.black87)),
                                                 const SizedBox(height: 4),
                                                 Row(
                                                   children: [
-                                                    if (task.category.isNotEmpty) 
-                                                      Text('${task.category}', style: const TextStyle(fontSize: 11, color: Colors.blueGrey)),
-                                                    if (task.category.isNotEmpty && task.assignee.isNotEmpty)
-                                                      const Text(' • ', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                                                    if (task.assignee.isNotEmpty)
-                                                      Text(task.assignee, style: const TextStyle(fontSize: 11, color: Colors.indigo)),
+                                                    if (task.category.isNotEmpty) Text('${task.category}', style: const TextStyle(fontSize: 11, color: Colors.blueGrey)),
+                                                    if (task.category.isNotEmpty && task.assignee.isNotEmpty) const Text(' • ', style: TextStyle(fontSize: 11, color: Colors.grey)),
+                                                    if (task.assignee.isNotEmpty) Text(task.assignee, style: const TextStyle(fontSize: 11, color: Colors.indigo)),
                                                   ],
                                                 ),
                                               ],
@@ -470,27 +486,13 @@ class _TaskListScreenState extends State<TaskListScreen> {
                                           ),
                                         ),
                                       ),
-
-                                      // 3. Карандаш и Дедлайн
                                       Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          SizedBox(
-                                            height: 24,
-                                            child: InkWell(
-                                              onTap: () => _showAddEditDialog(task),
-                                              child: const Icon(Icons.edit, size: 18, color: Colors.grey),
-                                            ),
-                                          ),
+                                          SizedBox(height: 24, child: InkWell(onTap: () => _showAddEditDialog(task), child: const Icon(Icons.edit, size: 18, color: Colors.grey))),
                                           Text(
-                                            task.dueDate != null 
-                                                ? DateFormat('dd.MM.yyyy').format(task.dueDate!) 
-                                                : '--.--.----',
-                                            style: TextStyle(
-                                              fontSize: 9, 
-                                              color: isOverdue ? Colors.red : Colors.grey,
-                                              fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
-                                            ),
+                                            task.dueDate != null ? DateFormat('dd.MM.yyyy').format(task.dueDate!) : '--.--.----',
+                                            style: TextStyle(fontSize: 9, color: isOverdue ? Colors.red : Colors.grey, fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal),
                                           ),
                                         ],
                                       ),
