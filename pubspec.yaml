@@ -1,7 +1,11 @@
 name: organizer
 description: "Personal organizer app"
 publish_to: 'none'
+<<<<<<< HEAD
 version: 1.0.9+9
+=======
+version: 1.0.8+8
+>>>>>>> 3d48e835c76079c34a205dbda53b7645471e98c2
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

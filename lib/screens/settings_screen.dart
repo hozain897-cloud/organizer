@@ -4,7 +4,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/update_service.dart';
 import '../services/lock_service.dart';
 import '../services/settings_service.dart';
-import '../services/sync_service.dart';
 import 'lock_settings_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -16,7 +15,6 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   String _appVersion = 'Загрузка...';
-  bool _isSyncing = false;
 
   @override
   void initState() {
@@ -33,44 +31,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _syncAll() async {
-    if (!SyncService.instance.isOnline) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета')));
-      return;
-    }
-    setState(() => _isSyncing = true);
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Синхронизация всех данных...')));
+  Future<void> _signOut() async {
+    // 1. Принудительно "разблокируем" сессию
+    LockService.resetUnlocked();
 
+    // 2. Показываем индикатор загрузки
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+
+    // 3. Пытаемся выйти из Supabase с таймаутом (максимум 5 секунд)
     try {
-      await SyncService.instance.pullCategories();
-      await SyncService.instance.pullTeam();
-      await SyncService.instance.pullSubtasks();
-
-      // Задачи обычные
-      final cloudTasks = await Supabase.instance.client.from('tasks').select();
-      final regularTasks = cloudTasks
-          .where((json) => json['is_planner_task'] != true)
-          .map((json) {
-            return json;
-          }).toList();
-      final plannerTasks = cloudTasks
-          .where((json) => json['is_planner_task'] == true)
-          .toList();
-
-      // Вручную синхронизируем через SyncService методы
-      // (используем существующие методы, чтобы не дублировать код)
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Синхронизация завершена! Задач в облаке: ${cloudTasks.length}')),
-        );
-      }
+      await Supabase.instance.client.auth.signOut().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          debugPrint('signOut timeout — принудительный выход');
+          return Future.value();
+        },
+      );
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка: $e')));
-      }
-    } finally {
-      if (mounted) setState(() => _isSyncing = false);
+      debugPrint('Ошибка signOut: $e');
+    }
+
+    // 4. Принудительно закрываем все экраны и возвращаемся к AuthGate
+    if (mounted) {
+      Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
     }
   }
 
@@ -166,20 +153,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const Divider(),
           const Padding(
             padding: EdgeInsets.all(16.0),
-            child: Text('Синхронизация', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          ),
-          ListTile(
-            leading: _isSyncing
-                ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.cloud_sync, color: Colors.blue),
-            title: const Text('Синхронизировать всё'),
-            subtitle: const Text('Подтянуть задачи, планер, категории, команду и подзадачи'),
-            onTap: _isSyncing ? null : _syncAll,
-          ),
-
-          const Divider(),
-          const Padding(
-            padding: EdgeInsets.all(16.0),
             child: Text('Безопасность', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           ),
           ListTile(
@@ -193,21 +166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             leading: const Icon(Icons.logout, color: Colors.red),
             title: const Text('Выйти из аккаунта'),
             subtitle: const Text('Потребуется ввести пароль снова'),
-            onTap: () async {
-              try {
-                LockService.resetUnlocked();
-                await Supabase.instance.client.auth.signOut();
-                if (mounted) {
-                  Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
-                }
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Ошибка выхода: $e')),
-                  );
-                }
-              }
-            },
+            onTap: _signOut,
           ),
 
           const Divider(),

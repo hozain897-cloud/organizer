@@ -89,6 +89,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     });
   }
 
+  // ОБНОВЛЕНО: Теперь синхронизирует и задачи, и подзадачи
   Future<void> _manualSync() async {
     if (!SyncService.instance.isOnline) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета')));
@@ -97,8 +98,15 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Синхронизация...')));
     
     try {
+<<<<<<< HEAD
       await SyncService.instance.pullSubtasks();
       
+=======
+      // 1. Синхронизируем подзадачи
+      await SyncService.instance.pullSubtasks();
+      
+      // 2. Синхронизируем задачи планера
+>>>>>>> 3d48e835c76079c34a205dbda53b7645471e98c2
       final cloudTasks = await Supabase.instance.client.from('tasks').select();
       final plannerTasks = cloudTasks
           .where((json) => json['is_planner_task'] == true)
@@ -303,6 +311,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
         final availableHeight = constraints.maxHeight - headerHeight - verticalPadding;
         final rowHeight = (availableHeight / 6).clamp(50.0, double.infinity);
 
+<<<<<<< HEAD
         return SizedBox(
           height: constraints.maxHeight, // <-- РАСТЯГИВАЕМ НА ВСЮ ДОСТУПНУЮ ВЫСОТУ
           child: TableCalendar<Task>(
@@ -331,6 +340,32 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
               _focusedDay = focusedDay;
             },
           ),
+=======
+        return TableCalendar<Task>(
+          firstDay: DateTime.utc(2020, 1, 1),
+          lastDay: DateTime.utc(2030, 12, 31),
+          focusedDay: _focusedDay,
+          selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
+          locale: 'ru_RU',
+          startingDayOfWeek: StartingDayOfWeek.monday,
+          rowHeight: rowHeight,
+          headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          calendarStyle: const CalendarStyle(outsideDaysVisible: false),
+          calendarBuilders: CalendarBuilders(
+            defaultBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: false),
+            todayBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: true, isSelected: false),
+            selectedBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: true),
+          ),
+          onDaySelected: (selectedDay, focusedDay) {
+            setState(() {
+              _selectedDay = selectedDay;
+              _focusedDay = focusedDay;
+            });
+          },
+          onPageChanged: (focusedDay) {
+            _focusedDay = focusedDay;
+          },
+>>>>>>> 3d48e835c76079c34a205dbda53b7645471e98c2
         );
       },
     );

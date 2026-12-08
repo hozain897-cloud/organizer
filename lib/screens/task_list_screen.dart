@@ -75,6 +75,17 @@ class _TaskListScreenState extends State<TaskListScreen> {
     });
   }
 
+  // ФУНКЦИЯ ДЛЯ ОБРАБОТКИ ОШИБКИ JWT
+  Future<void> _handleAuthError(dynamic e) async {
+    if (e is PostgrestException && e.code == 'PGRST303') {
+      debugPrint('Токен истек. Принудительный выход...');
+      await Supabase.instance.client.auth.signOut();
+    } else if (e.toString().contains('JWT expired')) {
+      debugPrint('Токен истек (строка). Принудительный выход...');
+      await Supabase.instance.client.auth.signOut();
+    }
+  }
+
   Future<void> _manualSyncTasks() async {
     if (!SyncService.instance.isOnline) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета')));
@@ -107,6 +118,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
         );
       }
     } catch (e) {
+      await _handleAuthError(e); // Проверяем на JWT expired
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка: $e')));
       }
@@ -167,7 +179,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
                           setStateDialog(() {});
                           catController.clear();
                           if (SyncService.instance.isOnline) {
-                            try { await Supabase.instance.client.from('categories').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) { debugPrint('$e'); }
+                            try { await Supabase.instance.client.from('categories').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) {
+                              await _handleAuthError(e);
+                            }
                           } else {
                             await _db.addToSyncQueue('categories', 'insert', {'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}, '', '');
                           }
@@ -194,7 +208,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
                                   setState(() => _categories.remove(cat));
                                   setStateDialog(() {});
                                   if (SyncService.instance.isOnline) {
-                                    try { await Supabase.instance.client.from('categories').delete().eq('name', cat).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
+                                    try { await Supabase.instance.client.from('categories').delete().eq('name', cat).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {
+                                      await _handleAuthError(e);
+                                    }
                                   } else {
                                     await _db.addToSyncQueue('categories', 'delete', {}, 'name', cat);
                                   }
@@ -300,7 +316,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                   };
                   if (SyncService.instance.isOnline) {
                     try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) {
-                      debugPrint('$e');
+                      await _handleAuthError(e);
                       await _db.addToSyncQueue('tasks', 'insert', data, '', '');
                     }
                   } else {
@@ -316,7 +332,10 @@ class _TaskListScreenState extends State<TaskListScreen> {
                     'assignee': updatedTask.assignee,
                   };
                   if (SyncService.instance.isOnline) {
-                    try { await Supabase.instance.client.from('tasks').update(data).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) { debugPrint('$e'); }
+                    try { await Supabase.instance.client.from('tasks').update(data).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {
+                      await _handleAuthError(e);
+                      await _db.addToSyncQueue('tasks', 'update', data, 'title', taskToEdit.title);
+                    }
                   } else {
                     await _db.addToSyncQueue('tasks', 'update', data, 'title', taskToEdit.title);
                   }
@@ -335,7 +354,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
     await _db.updateTask(updatedTask);
     final data = {'is_completed': updatedTask.isCompleted, 'status': updatedTask.status};
     if (SyncService.instance.isOnline) {
-      try { await Supabase.instance.client.from('tasks').update(data).eq('title', updatedTask.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
+      try { await Supabase.instance.client.from('tasks').update(data).eq('title', updatedTask.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {
+        await _handleAuthError(e);
+      }
     } else {
       await _db.addToSyncQueue('tasks', 'update', data, 'title', updatedTask.title);
     }
@@ -350,7 +371,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
     if (task.id == null) return;
     await _db.deleteTask(task.id!);
     if (SyncService.instance.isOnline) {
-      try { await Supabase.instance.client.from('tasks').delete().eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
+      try { await Supabase.instance.client.from('tasks').delete().eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {
+        await _handleAuthError(e);
+      }
     } else {
       await _db.addToSyncQueue('tasks', 'delete', {}, 'title', task.title);
     }

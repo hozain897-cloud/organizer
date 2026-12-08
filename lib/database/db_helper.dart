@@ -214,6 +214,7 @@ class DbHelper {
   Future<List<Employee>> getAllEmployees() async { final db = await database; final result = await db.query('employees', orderBy: 'name ASC'); return result.map((map) => Employee.fromMap(map)).toList(); }
   Future<void> replaceAllEmployees(List<Employee> emps) async { final db = await database; await db.transaction((txn) async { await txn.delete('employees'); for (var emp in emps) { await txn.insert('employees', emp.toMap()); } }); }
 
+<<<<<<< HEAD
   // --- ПОДЗАДАЧИ ---
   Future<List<Subtask>> getSubtasksForTask(int taskId, {String? taskTitle}) async {
     final db = await database;
@@ -230,8 +231,43 @@ class DbHelper {
     await db.transaction((txn) async {
       for (var sub in cloudSubtasks) {
         final local = await txn.query('subtasks', where: 'task_id = ? AND title = ?', whereArgs: [sub['task_id'], sub['title']]);
+=======
+  // --- МЕТОДЫ ПОДЗАДАЧ ---
+  // ОБНОВЛЕНО: поиск подзадач по task_id ИЛИ по названию задачи (для надежности)
+  Future<List<Subtask>> getSubtasksForTask(int taskId, {String? taskTitle}) async {
+    final db = await database;
+    
+    // Если у нас есть название задачи, ищем подзадачи по task_id и проверяем, что они принадлежат этой задаче
+    // Но проще: ищем по task_id. Если taskTitle передан, можно использовать его для fallback.
+    final result = await db.query('subtasks', where: 'task_id = ?', whereArgs: [taskId], orderBy: 'id ASC');
+    return result.map((map) => Subtask.fromMap(map)).toList();
+  }
+
+  Future<Subtask> insertSubtask(Subtask subtask) async { final db = await database; final id = await db.insert('subtasks', subtask.toMap()); return subtask.copyWith(id: id); }
+  Future<int> updateSubtask(Subtask subtask) async { final db = await database; return db.update('subtasks', subtask.toMap(), where: 'id = ?', whereArgs: [subtask.id]); }
+  Future<int> deleteSubtask(int id) async { final db = await database; return db.delete('subtasks', where: 'id = ?', whereArgs: [id]); }
+
+  // ОБНОВЛЕНО: не стираем локальные подзадачи, если облако пустое или содержит только часть
+  Future<void> replaceAllSubtasks(List<Map<String, dynamic>> cloudSubtasks) async {
+    if (cloudSubtasks.isEmpty) {
+      debugPrint('replaceAllSubtasks: облако пустое, локальные данные сохраняем');
+      return;
+    }
+
+    final db = await database;
+    await db.transaction((txn) async {
+      // Удаляем только те подзадачи, которые есть в облаке (обновляем их)
+      for (var sub in cloudSubtasks) {
+        final cloudId = sub['id'];
+        // Пытаемся найти локальную подзадачу по task_id + title (так как id могут не совпадать)
+        final local = await txn.query('subtasks', 
+          where: 'task_id = ? AND title = ?', 
+          whereArgs: [sub['task_id'], sub['title']],
+        );
+
+>>>>>>> 3d48e835c76079c34a205dbda53b7645471e98c2
         final map = {
-          'id': sub['id'],
+          'id': cloudId,
           'task_id': sub['task_id'],
           'title': sub['title'],
           'is_completed': sub['is_completed'] == true ? 1 : 0,
@@ -242,9 +278,18 @@ class DbHelper {
           'report_created_at': sub['report_created_at'],
           'due_date': sub['due_date'],
         };
+<<<<<<< HEAD
         if (local.isNotEmpty) {
           await txn.update('subtasks', map, where: 'id = ?', whereArgs: [local.first['id']]);
         } else {
+=======
+
+        if (local.isNotEmpty) {
+          // Обновляем существующую
+          await txn.update('subtasks', map, where: 'id = ?', whereArgs: [local.first['id']]);
+        } else {
+          // Вставляем новую
+>>>>>>> 3d48e835c76079c34a205dbda53b7645471e98c2
           await txn.insert('subtasks', map);
         }
       }
