@@ -289,33 +289,49 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     );
   }
 
+  // ДИНАМИЧЕСКАЯ ВЫСОТА ДЛЯ ЗАПОЛНЕНИЯ ЭКРАНА
   Widget _buildMonthView() {
-    return SingleChildScrollView(
-      child: TableCalendar<Task>(
-        firstDay: DateTime.utc(2020, 1, 1),
-        lastDay: DateTime.utc(2030, 12, 31),
-        focusedDay: _focusedDay,
-        selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
-        locale: 'ru_RU',
-        startingDayOfWeek: StartingDayOfWeek.monday,
-        rowHeight: 90,
-        headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        calendarStyle: const CalendarStyle(outsideDaysVisible: false),
-        calendarBuilders: CalendarBuilders(
-          defaultBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: false),
-          todayBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: true, isSelected: false),
-          selectedBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: true),
-        ),
-        onDaySelected: (selectedDay, focusedDay) {
-          setState(() {
-            _selectedDay = selectedDay;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const headerHeight = 90.0;
+        const verticalPadding = 16.0;
+        
+        final availableHeight = constraints.maxHeight - headerHeight - verticalPadding;
+        
+        // Убрали clamp(60, 200). Теперь делим строго на 6.
+        // Оставляем только нижнее ограничение 50, чтобы на телефоне не было совсем мелко.
+        final rowHeight = (availableHeight / 6).clamp(50.0, double.infinity);
+
+        return TableCalendar<Task>(
+          firstDay: DateTime.utc(2020, 1, 1),
+          lastDay: DateTime.utc(2030, 12, 31),
+          focusedDay: _focusedDay,
+          selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
+          locale: 'ru_RU',
+          startingDayOfWeek: StartingDayOfWeek.monday,
+          rowHeight: rowHeight, // <-- ВЫСОТА ТЕПЕРЬ БЕЗ ВЕРХНЕГО ЛИМИТА
+          headerStyle: const HeaderStyle(
+            formatButtonVisible: false, 
+            titleCentered: true, 
+            titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)
+          ),
+          calendarStyle: const CalendarStyle(outsideDaysVisible: false),
+          calendarBuilders: CalendarBuilders(
+            defaultBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: false),
+            todayBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: true, isSelected: false),
+            selectedBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: true),
+          ),
+          onDaySelected: (selectedDay, focusedDay) {
+            setState(() {
+              _selectedDay = selectedDay;
+              _focusedDay = focusedDay;
+            });
+          },
+          onPageChanged: (focusedDay) {
             _focusedDay = focusedDay;
-          });
-        },
-        onPageChanged: (focusedDay) {
-          _focusedDay = focusedDay;
-        },
-      ),
+          },
+        );
+      },
     );
   }
 
