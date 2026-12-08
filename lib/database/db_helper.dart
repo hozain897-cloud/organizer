@@ -87,7 +87,6 @@ class DbHelper {
   Future<int> updateTask(Task task) async { final db = await database; return db.update('tasks', task.toMap(), where: 'id = ?', whereArgs: [task.id]); }
   Future<int> deleteTask(int id) async { final db = await database; return db.delete('tasks', where: 'id = ?', whereArgs: [id]); }
 
-  // ОБНОВЛЕНО: добавлен assigneeFilter
   Future<List<Task>> getAllTasks({String? categoryFilter, String? assigneeFilter, bool? isPlannerTask}) async {
     final db = await database;
     List<String> whereParts = [];
@@ -170,10 +169,30 @@ class DbHelper {
   Future<List<Map<String, dynamic>>> getSyncQueue() async { final db = await database; return await db.query('sync_queue', orderBy: 'id ASC'); }
   Future<void> removeFromSyncQueue(int id) async { final db = await database; await db.delete('sync_queue', where: 'id = ?', whereArgs: [id]); }
 
+  // --- МЕТОДЫ ЗАМЕТОК ---
   Future<Note> insertNote(Note note) async { final db = await database; final id = await db.insert('notes', note.toMap()); return Note(id: id, title: note.title, content: note.content, createdAt: note.createdAt); }
+  Future<int> updateNote(Note note) async { final db = await database; return db.update('notes', note.toMap(), where: 'id = ?', whereArgs: [note.id]); }
   Future<int> deleteNote(int id) async { final db = await database; return db.delete('notes', where: 'id = ?', whereArgs: [id]); }
   Future<List<Note>> getAllNotes() async { final db = await database; final result = await db.query('notes', orderBy: 'createdAt DESC'); return result.map((map) => Note.fromMap(map)).toList(); }
+  
+  Future<void> replaceAllNotes(List<Map<String, dynamic>> cloudNotes) async {
+    if (cloudNotes.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('notes');
+      for (var note in cloudNotes) {
+        final map = {
+          'id': note['id'],
+          'title': note['title'],
+          'content': note['content'],
+          'createdAt': note['created_at'] ?? DateTime.now().toIso8601String(),
+        };
+        await txn.insert('notes', map);
+      }
+    });
+  }
 
+  // --- КАТЕГОРИИ ---
   Future<bool> insertCategory(String name) async {
     final db = await database;
     try { await db.insert('categories', {'name': name}); return true; } catch (e) { return false; }
@@ -182,6 +201,7 @@ class DbHelper {
   Future<List<String>> getAllCategories() async { final db = await database; final result = await db.query('categories', orderBy: 'id ASC'); return result.map((map) => map['name'] as String).toList(); }
   Future<void> replaceAllCategories(List<String> names) async { final db = await database; await db.transaction((txn) async { await txn.delete('categories'); for (var name in names) { await txn.insert('categories', {'name': name}); } }); }
 
+  // --- КОМАНДА ---
   Future<Department> insertDepartment(String name) async { final db = await database; final id = await db.insert('departments', {'name': name}); return Department(id: id, name: name); }
   Future<void> deleteDepartment(int id) async { final db = await database; await db.delete('departments', where: 'id = ?', whereArgs: [id]); }
   Future<int> updateDepartment(Department department) async { final db = await database; return db.update('departments', {'name': department.name}, where: 'id = ?', whereArgs: [department.id]); }
@@ -194,16 +214,22 @@ class DbHelper {
   Future<List<Employee>> getAllEmployees() async { final db = await database; final result = await db.query('employees', orderBy: 'name ASC'); return result.map((map) => Employee.fromMap(map)).toList(); }
   Future<void> replaceAllEmployees(List<Employee> emps) async { final db = await database; await db.transaction((txn) async { await txn.delete('employees'); for (var emp in emps) { await txn.insert('employees', emp.toMap()); } }); }
 
+  // --- ПОДЗАДАЧИ ---
+  Future<List<Subtask>> getSubtasksForTask(int taskId, {String? taskTitle}) async {
+    final db = await database;
+    final result = await db.query('subtasks', where: 'task_id = ?', whereArgs: [taskId], orderBy: 'id ASC');
+    return result.map((map) => Subtask.fromMap(map)).toList();
+  }
   Future<Subtask> insertSubtask(Subtask subtask) async { final db = await database; final id = await db.insert('subtasks', subtask.toMap()); return subtask.copyWith(id: id); }
   Future<int> updateSubtask(Subtask subtask) async { final db = await database; return db.update('subtasks', subtask.toMap(), where: 'id = ?', whereArgs: [subtask.id]); }
   Future<int> deleteSubtask(int id) async { final db = await database; return db.delete('subtasks', where: 'id = ?', whereArgs: [id]); }
-  Future<List<Subtask>> getSubtasksForTask(int taskId) async { final db = await database; final result = await db.query('subtasks', where: 'task_id = ?', whereArgs: [taskId], orderBy: 'id ASC'); return result.map((map) => Subtask.fromMap(map)).toList(); }
-
+  
   Future<void> replaceAllSubtasks(List<Map<String, dynamic>> cloudSubtasks) async {
+    if (cloudSubtasks.isEmpty) return;
     final db = await database;
     await db.transaction((txn) async {
-      await txn.delete('subtasks');
       for (var sub in cloudSubtasks) {
+        final local = await txn.query('subtasks', where: 'task_id = ? AND title = ?', whereArgs: [sub['task_id'], sub['title']]);
         final map = {
           'id': sub['id'],
           'task_id': sub['task_id'],
@@ -216,7 +242,11 @@ class DbHelper {
           'report_created_at': sub['report_created_at'],
           'due_date': sub['due_date'],
         };
-        await txn.insert('subtasks', map);
+        if (local.isNotEmpty) {
+          await txn.update('subtasks', map, where: 'id = ?', whereArgs: [local.first['id']]);
+        } else {
+          await txn.insert('subtasks', map);
+        }
       }
     });
   }

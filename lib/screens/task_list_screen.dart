@@ -24,7 +24,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
   bool _isKanbanView = false;
   List<String> _categories = [];
   String _currentFilter = 'Все';
-  String _currentAssigneeFilter = 'Все'; // <-- НОВЫЙ ФИЛЬТР
+  String _currentAssigneeFilter = 'Все';
 
   StreamSubscription<SyncEvent>? _syncSub;
 
@@ -66,7 +66,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
     if (mounted) setState(() => _isLoading = true);
     final tasks = await _db.getAllTasks(
       categoryFilter: _currentFilter == 'Все' ? null : _currentFilter,
-      assigneeFilter: _currentAssigneeFilter == 'Все' ? null : _currentAssigneeFilter, // <-- ПЕРЕДАЕМ ФИЛЬТР
+      assigneeFilter: _currentAssigneeFilter == 'Все' ? null : _currentAssigneeFilter,
       isPlannerTask: false,
     );
     if (mounted) setState(() {
@@ -122,7 +122,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
     return (elapsedSeconds / totalSeconds).clamp(0.0, 1.0);
   }
 
-  // --- МЕНЮ ФИЛЬТРА ПО ОТВЕТСТВЕННЫМ ---
   Widget _buildAssigneeFilterMenu() {
     return PopupMenuButton<String>(
       icon: Icon(
@@ -135,14 +134,8 @@ class _TaskListScreenState extends State<TaskListScreen> {
         _loadTasks();
       },
       itemBuilder: (context) => [
-        const PopupMenuItem(
-          value: 'Все',
-          child: Text('Все ответственные'),
-        ),
-        ..._employees.map((e) => PopupMenuItem(
-              value: e.name,
-              child: Text(e.name),
-            )),
+        const PopupMenuItem(value: 'Все', child: Text('Все ответственные')),
+        ..._employees.map((e) => PopupMenuItem(value: e.name, child: Text(e.name))),
       ],
     );
   }
@@ -372,7 +365,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
         centerTitle: true,
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
-          _buildAssigneeFilterMenu(), // <-- Кнопка фильтра
+          _buildAssigneeFilterMenu(),
           IconButton(icon: const Icon(Icons.cloud_sync), tooltip: 'Синхронизировать', onPressed: _manualSyncTasks),
           IconButton(icon: const Icon(Icons.category), onPressed: _showManageCategoriesDialog),
           IconButton(icon: Icon(_isKanbanView ? Icons.view_list : Icons.view_kanban), onPressed: () => setState(() => _isKanbanView = !_isKanbanView)),
@@ -435,12 +428,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
                             clipBehavior: Clip.antiAlias,
                             child: Stack(
                               children: [
-                                // ФОН (Закрашивание)
                                 Positioned.fill(
                                   child: task.isCompleted
-                                      // ВЫПОЛНЕНО → светло-зеленый
                                       ? Container(color: Colors.green.shade100.withOpacity(0.5))
-                                      // НЕ ВЫПОЛНЕНО → красный прогресс
                                       : FractionallySizedBox(
                                           alignment: Alignment.centerLeft,
                                           widthFactor: progress,

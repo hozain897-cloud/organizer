@@ -38,7 +38,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     _loadTasks();
 
     _syncSub = SyncService.instance.dataChanged.listen((event) {
-      if (event.table == SyncTable.tasks) {
+      if (event.table == SyncTable.tasks || event.table == SyncTable.subtasks) {
         _loadTasks();
       }
     });
@@ -95,8 +95,10 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Синхронизация...')));
-    await SyncService.instance.pullSubtasks();
+    
     try {
+      await SyncService.instance.pullSubtasks();
+      
       final cloudTasks = await Supabase.instance.client.from('tasks').select();
       final plannerTasks = cloudTasks
           .where((json) => json['is_planner_task'] == true)
@@ -113,9 +115,12 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
               ))
           .toList();
       await _db.syncTasks(plannerTasks, true);
+      
       _loadTasks();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Обновлено задач планера: ${plannerTasks.length}')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Синхронизировано: ${plannerTasks.length} задач и подзадачи')),
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -289,33 +294,45 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     );
   }
 
+  // ДИНАМИЧЕСКАЯ ВЫСОТА С ЗАПОЛНЕНИЕМ ЭКРАНА
   Widget _buildMonthView() {
-    return SingleChildScrollView(
-      child: TableCalendar<Task>(
-        firstDay: DateTime.utc(2020, 1, 1),
-        lastDay: DateTime.utc(2030, 12, 31),
-        focusedDay: _focusedDay,
-        selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
-        locale: 'ru_RU',
-        startingDayOfWeek: StartingDayOfWeek.monday,
-        rowHeight: 90,
-        headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        calendarStyle: const CalendarStyle(outsideDaysVisible: false),
-        calendarBuilders: CalendarBuilders(
-          defaultBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: false),
-          todayBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: true, isSelected: false),
-          selectedBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: true),
-        ),
-        onDaySelected: (selectedDay, focusedDay) {
-          setState(() {
-            _selectedDay = selectedDay;
-            _focusedDay = focusedDay;
-          });
-        },
-        onPageChanged: (focusedDay) {
-          _focusedDay = focusedDay;
-        },
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const headerHeight = 90.0;
+        const verticalPadding = 16.0;
+        final availableHeight = constraints.maxHeight - headerHeight - verticalPadding;
+        final rowHeight = (availableHeight / 6).clamp(50.0, double.infinity);
+
+        return SizedBox(
+          height: constraints.maxHeight, // <-- РАСТЯГИВАЕМ НА ВСЮ ДОСТУПНУЮ ВЫСОТУ
+          child: TableCalendar<Task>(
+            key: ValueKey(_allTasks.length),
+            firstDay: DateTime.utc(2020, 1, 1),
+            lastDay: DateTime.utc(2030, 12, 31),
+            focusedDay: _focusedDay,
+            selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
+            locale: 'ru_RU',
+            startingDayOfWeek: StartingDayOfWeek.monday,
+            rowHeight: rowHeight,
+            headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            calendarStyle: const CalendarStyle(outsideDaysVisible: false),
+            calendarBuilders: CalendarBuilders(
+              defaultBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: false),
+              todayBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: true, isSelected: false),
+              selectedBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: true),
+            ),
+            onDaySelected: (selectedDay, focusedDay) {
+              setState(() {
+                _selectedDay = selectedDay;
+                _focusedDay = focusedDay;
+              });
+            },
+            onPageChanged: (focusedDay) {
+              _focusedDay = focusedDay;
+            },
+          ),
+        );
+      },
     );
   }
 

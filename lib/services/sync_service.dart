@@ -9,7 +9,7 @@ import '../models/department.dart';
 import '../models/employee.dart';
 import 'settings_service.dart';
 
-enum SyncTable { tasks, categories, departments, employees, subtasks }
+enum SyncTable { tasks, categories, departments, employees, subtasks, notes }
 
 class SyncEvent {
   final SyncTable table;
@@ -27,6 +27,7 @@ class SyncService {
   StreamSubscription? _departmentsStream;
   StreamSubscription? _employeesStream;
   StreamSubscription? _subtasksStream;
+  StreamSubscription? _notesStream; // <-- ДОБАВЛЕНО
 
   final _dataChangedController = StreamController<SyncEvent>.broadcast();
   Stream<SyncEvent> get dataChanged => _dataChangedController.stream;
@@ -82,11 +83,9 @@ class SyncService {
     });
   }
 
-  // --- ГЛОБАЛЬНЫЕ ПОДПИСКИ (живут пока запущено приложение) ---
   void startRealtimeSubscriptions() {
     stopRealtimeSubscriptions();
 
-    // TASKS (и обычные, и планер — фильтруем локально)
     _tasksStream = Supabase.instance.client
         .from('tasks')
         .stream(primaryKey: ['id'])
@@ -110,7 +109,6 @@ class SyncService {
       _dataChangedController.add(SyncEvent(SyncTable.tasks));
     });
 
-    // CATEGORIES
     _categoriesStream = Supabase.instance.client
         .from('categories')
         .stream(primaryKey: ['id'])
@@ -121,20 +119,16 @@ class SyncService {
       _dataChangedController.add(SyncEvent(SyncTable.categories));
     });
 
-    // DEPARTMENTS
     _departmentsStream = Supabase.instance.client
         .from('departments')
         .stream(primaryKey: ['id'])
         .listen((data) async {
       if (!isOnline) return;
-      final deps = data
-          .map((j) => Department(id: j['id'], name: j['name']))
-          .toList();
+      final deps = data.map((j) => Department(id: j['id'], name: j['name'])).toList();
       await _db.replaceAllDepartments(deps);
       _dataChangedController.add(SyncEvent(SyncTable.departments));
     });
 
-    // EMPLOYEES
     _employeesStream = Supabase.instance.client
         .from('employees')
         .stream(primaryKey: ['id'])
@@ -152,14 +146,28 @@ class SyncService {
       _dataChangedController.add(SyncEvent(SyncTable.employees));
     });
 
-    // SUBTASKS (все подзадачи пользователя)
     _subtasksStream = Supabase.instance.client
         .from('subtasks')
         .stream(primaryKey: ['id'])
         .listen((data) async {
       if (!isOnline) return;
+      if (data.isEmpty) return;
       await _db.replaceAllSubtasks(data);
       _dataChangedController.add(SyncEvent(SyncTable.subtasks));
+    });
+
+    // НОВОЕ: Realtime для заметок
+    _notesStream = Supabase.instance.client
+        .from('notes')
+        .stream(primaryKey: ['id'])
+        .listen((data) async {
+      if (!isOnline) return;
+      if (data.isEmpty) {
+        debugPrint('Realtime notes: пустой список из облака, пропускаем');
+        return;
+      }
+      await _db.replaceAllNotes(data);
+      _dataChangedController.add(SyncEvent(SyncTable.notes));
     });
   }
 
@@ -169,14 +177,16 @@ class SyncService {
     _departmentsStream?.cancel();
     _employeesStream?.cancel();
     _subtasksStream?.cancel();
+    _notesStream?.cancel();
+    
     _tasksStream = null;
     _categoriesStream = null;
     _departmentsStream = null;
     _employeesStream = null;
     _subtasksStream = null;
+    _notesStream = null;
   }
 
-  // --- ОЧЕРЕДЬ ---
   Future<void> _processQueue() async {
     if (!isOnline) return;
     final queue = await _db.getSyncQueue();
@@ -204,7 +214,6 @@ class SyncService {
     }
   }
 
-  // --- PULL-МЕТОДЫ (для ручной синхронизации) ---
   Future<void> pullCategories() async {
     if (!isOnline) return;
     try {
@@ -221,9 +230,7 @@ class SyncService {
     if (!isOnline) return;
     try {
       final cloudDeps = await Supabase.instance.client.from('departments').select();
-      final deps = cloudDeps
-          .map((j) => Department(id: j['id'], name: j['name']))
-          .toList();
+      final deps = cloudDeps.map((j) => Department(id: j['id'], name: j['name'])).toList();
       await _db.replaceAllDepartments(deps);
       _dataChangedController.add(SyncEvent(SyncTable.departments));
 
@@ -247,10 +254,24 @@ class SyncService {
     if (!isOnline) return;
     try {
       final cloudSubtasks = await Supabase.instance.client.from('subtasks').select();
+      if (cloudSubtasks.isEmpty) return;
       await _db.replaceAllSubtasks(cloudSubtasks);
       _dataChangedController.add(SyncEvent(SyncTable.subtasks));
     } catch (e) {
       debugPrint('pullSubtasks: $e');
+    }
+  }
+
+  // НОВОЕ: Ручное скачивание заметок
+  Future<void> pullNotes() async {
+    if (!isOnline) return;
+    try {
+      final cloudNotes = await Supabase.instance.client.from('notes').select();
+      if (cloudNotes.isEmpty) return;
+      await _db.replaceAllNotes(cloudNotes);
+      _dataChangedController.add(SyncEvent(SyncTable.notes));
+    } catch (e) {
+      debugPrint('pullNotes: $e');
     }
   }
 
@@ -277,8 +298,7 @@ class SyncService {
       await pullCategories();
       await pullTeam();
       await pullSubtasks();
-
-      debugPrint('Данные из облака обновлены.');
+      await pullNotes(); // <-- ДОБАВЛЕНО
     } catch (e) {
       debugPrint('Ошибка pullAllData: $e');
     }

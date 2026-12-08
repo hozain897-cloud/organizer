@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'task_list_screen.dart';
-import 'daily_tasks_screen.dart'; // <-- Импортируем новый экран
+import 'daily_tasks_screen.dart';
+import 'note_list_screen.dart'; // <-- ИМПОРТ
 import 'settings_screen.dart';
 import 'team_screen.dart';
 import '../services/update_service.dart';
@@ -16,10 +17,11 @@ class _MainScreenState extends State<MainScreen> {
   int _currentIndex = 0;
 
   final List<Widget> _screens = const [
-    TaskListScreen(),      // 0
-    DailyTasksScreen(),    // 1 (Вместо заметок)
-    TeamScreen(),          // 2
-    SettingsScreen(),      // 3
+    TaskListScreen(),
+    DailyTasksScreen(),
+    NoteListScreen(), // <-- ДОБАВЛЕНО
+    TeamScreen(),
+    SettingsScreen(),
   ];
 
   @override
@@ -48,7 +50,12 @@ class _MainScreenState extends State<MainScreen> {
           NavigationDestination(
             icon: Icon(Icons.calendar_view_week_outlined),
             selectedIcon: Icon(Icons.calendar_view_week),
-            label: 'Планер', // <-- Новая вкладка
+            label: 'Планер',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.note_outlined),
+            selectedIcon: Icon(Icons.note),
+            label: 'Заметки', // <-- НОВАЯ ВКЛАДКА
           ),
           NavigationDestination(
             icon: Icon(Icons.group_outlined),
