@@ -53,7 +53,7 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
 
   Future<void> _loadData() async {
     if (mounted) setState(() => _isLoading = true);
-    final subs = await _db.getSubtasksForTask(widget.task.id!);
+    final subs = await _db.getSubtasksForTask(widget.task.id!, taskTitle: widget.task.title);
     final emps = await _db.getAllEmployees();
     if (mounted) setState(() {
       _subtasks = subs;
@@ -411,5 +411,4 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                     : ListView.builder(
                         itemCount: _subtasks.length,
                         itemBuilder: (context, index) {
-                          final sub = _subtasks[index];
-                          bool isOverdue = sub.dueDate != null && sub.dueDate!.isBefore(DateTime.now()) && !sub.isCompleted
+                          final sub = _subtasks[index
