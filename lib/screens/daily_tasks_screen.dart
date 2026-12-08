@@ -38,7 +38,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     _loadTasks();
 
     _syncSub = SyncService.instance.dataChanged.listen((event) {
-      if (event.table == SyncTable.tasks) {
+      if (event.table == SyncTable.tasks || event.table == SyncTable.subtasks) {
         _loadTasks();
       }
     });
@@ -89,14 +89,19 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     });
   }
 
+  // ОБНОВЛЕНО: Теперь синхронизирует и задачи, и подзадачи
   Future<void> _manualSync() async {
     if (!SyncService.instance.isOnline) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета')));
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Синхронизация...')));
-    await SyncService.instance.pullSubtasks();
+    
     try {
+      // 1. Синхронизируем подзадачи
+      await SyncService.instance.pullSubtasks();
+      
+      // 2. Синхронизируем задачи планера
       final cloudTasks = await Supabase.instance.client.from('tasks').select();
       final plannerTasks = cloudTasks
           .where((json) => json['is_planner_task'] == true)
@@ -113,9 +118,12 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
               ))
           .toList();
       await _db.syncTasks(plannerTasks, true);
+      
       _loadTasks();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Обновлено задач планера: ${plannerTasks.length}')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Синхронизировано: ${plannerTasks.length} задач и подзадачи')),
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -289,17 +297,12 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     );
   }
 
-  // ДИНАМИЧЕСКАЯ ВЫСОТА ДЛЯ ЗАПОЛНЕНИЯ ЭКРАНА
   Widget _buildMonthView() {
     return LayoutBuilder(
       builder: (context, constraints) {
         const headerHeight = 90.0;
         const verticalPadding = 16.0;
-        
         final availableHeight = constraints.maxHeight - headerHeight - verticalPadding;
-        
-        // Убрали clamp(60, 200). Теперь делим строго на 6.
-        // Оставляем только нижнее ограничение 50, чтобы на телефоне не было совсем мелко.
         final rowHeight = (availableHeight / 6).clamp(50.0, double.infinity);
 
         return TableCalendar<Task>(
@@ -309,12 +312,8 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
           selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
           locale: 'ru_RU',
           startingDayOfWeek: StartingDayOfWeek.monday,
-          rowHeight: rowHeight, // <-- ВЫСОТА ТЕПЕРЬ БЕЗ ВЕРХНЕГО ЛИМИТА
-          headerStyle: const HeaderStyle(
-            formatButtonVisible: false, 
-            titleCentered: true, 
-            titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)
-          ),
+          rowHeight: rowHeight,
+          headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           calendarStyle: const CalendarStyle(outsideDaysVisible: false),
           calendarBuilders: CalendarBuilders(
             defaultBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: false),

@@ -35,6 +35,8 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
   void initState() {
     super.initState();
     _loadData();
+    // Подтягиваем подзадачи из облака при открытии экрана
+    SyncService.instance.pullSubtasks();
 
     _syncSub = SyncService.instance.dataChanged.listen((event) {
       if (event.table == SyncTable.subtasks) {
@@ -267,7 +269,7 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                   ElevatedButton.icon(
                     icon: const Icon(Icons.attach_file),
                     label: Text(pickedFiles.isEmpty ? 'Выбрать файлы' : 'Выбрано: ${pickedFiles.length}'),
-                    onPressed: () async {
+                    onPressed: isUploading ? null : () async {
                       final result = await FilePicker.platform.pickFiles(allowMultiple: true);
                       if (result != null) setStateDialog(() => pickedFiles = result.files);
                     },
@@ -281,6 +283,7 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                 onPressed: isUploading ? null : () async {
                   setStateDialog(() => isUploading = true);
                   List<String> finalUrls = List.from(subtask.reportFiles);
+                  
                   if (pickedFiles.isNotEmpty && SyncService.instance.isOnline) {
                     for (var file in pickedFiles) {
                       try {
@@ -289,11 +292,30 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                         final ext = file.name.split('.').last;
                         final fileName = '${DateTime.now().millisecondsSinceEpoch}.$ext';
                         final storagePath = '${Supabase.instance.client.auth.currentUser!.id}/${subtask.id}/$fileName';
-                        await Supabase.instance.client.storage.from('reports').upload(storagePath, File(path));
-                        finalUrls.add(Supabase.instance.client.storage.from('reports').getPublicUrl(storagePath));
-                      } catch (e) { debugPrint('$e'); }
+
+                        await Supabase.instance.client.storage
+                            .from('reports')
+                            .upload(storagePath, File(path))
+                            .timeout(
+                              const Duration(seconds: 10),
+                              onTimeout: () {
+                                throw Exception('Превышено время загрузки файла (10 сек)');
+                              },
+                            );
+                        
+                        final url = Supabase.instance.client.storage.from('reports').getPublicUrl(storagePath);
+                        finalUrls.add(url);
+                      } catch (e) {
+                        debugPrint('Ошибка загрузки файла: $e');
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Ошибка загрузки: $e'), backgroundColor: Colors.red),
+                          );
+                        }
+                      }
                     }
                   }
+
                   final updated = subtask.copyWith(reportText: textController.text.trim(), reportFiles: finalUrls, reportCreatedAt: DateTime.now());
                   await _db.updateSubtask(updated);
 
@@ -303,14 +325,18 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                     'report_created_at': updated.reportCreatedAt?.toIso8601String(),
                   };
                   if (SyncService.instance.isOnline) {
-                    try { await Supabase.instance.client.from('subtasks').update(data).eq('id', subtask.id!); } catch (e) {}
+                    try { await Supabase.instance.client.from('subtasks').update(data).eq('id', subtask.id!); } catch (e) {
+                      await _db.addToSyncQueue('subtasks', 'update', data, 'id', subtask.id.toString());
+                    }
                   } else {
                     await _db.addToSyncQueue('subtasks', 'update', data, 'id', subtask.id.toString());
                   }
                   _loadData();
                   if (mounted) Navigator.pop(context);
                 },
-                child: isUploading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Сохранить'),
+                child: isUploading 
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) 
+                    : const Text('Сохранить'),
               ),
             ],
           );
@@ -386,107 +412,4 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                         itemCount: _subtasks.length,
                         itemBuilder: (context, index) {
                           final sub = _subtasks[index];
-                          bool isOverdue = sub.dueDate != null && sub.dueDate!.isBefore(DateTime.now()) && !sub.isCompleted;
-                          double progress = _calculateProgress(sub);
-
-                          return Card(
-                            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                            elevation: 1,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            clipBehavior: Clip.antiAlias,
-                            child: Stack(
-                              children: [
-                                // ФОН (Закрашивание)
-                                Positioned.fill(
-                                  child: sub.isCompleted
-                                      // ВЫПОЛНЕНО → светло-зеленый
-                                      ? Container(color: Colors.green.shade100.withOpacity(0.5))
-                                      // НЕ ВЫПОЛНЕНО → красный прогресс
-                                      : FractionallySizedBox(
-                                          alignment: Alignment.centerLeft,
-                                          widthFactor: progress,
-                                          child: Container(
-                                            color: isOverdue ? Colors.red.shade200.withOpacity(0.6) : Colors.red.shade100.withOpacity(0.4),
-                                          ),
-                                        ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 8.0),
-                                  child: Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          SizedBox(height: 24, child: Checkbox(value: sub.isCompleted, onChanged: (_) => _toggleSubtask(sub), materialTapTargetSize: MaterialTapTargetSize.shrinkWrap)),
-                                          Text(sub.createdAt != null ? DateFormat('dd.MM.yyyy').format(sub.createdAt!) : '--.--.----', style: const TextStyle(fontSize: 9, color: Colors.grey)),
-                                        ],
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(sub.title, style: TextStyle(fontSize: 15, decoration: sub.isCompleted ? TextDecoration.lineThrough : null, color: sub.isCompleted ? Colors.grey : Colors.black87)),
-                                            const SizedBox(height: 2),
-                                            if (sub.assignee.isNotEmpty)
-                                              Text(sub.assignee, style: const TextStyle(fontSize: 11, color: Colors.indigo)),
-                                            if (sub.reportCreatedAt != null || sub.reportText.isNotEmpty)
-                                              Padding(
-                                                padding: const EdgeInsets.only(top: 2.0),
-                                                child: Row(
-                                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                                  children: [
-                                                    if (sub.reportCreatedAt != null)
-                                                      Text(DateFormat('dd.MM.yyyy').format(sub.reportCreatedAt!), style: const TextStyle(fontSize: 11, color: Colors.green, fontWeight: FontWeight.bold)),
-                                                    if (sub.reportCreatedAt != null && sub.reportText.isNotEmpty)
-                                                      const SizedBox(width: 8),
-                                                    if (sub.reportText.isNotEmpty)
-                                                      Expanded(
-                                                        child: Text(sub.reportText, style: const TextStyle(fontSize: 12, color: Colors.green), maxLines: 2, overflow: TextOverflow.ellipsis),
-                                                      ),
-                                                  ],
-                                                ),
-                                              ),
-                                            if (sub.reportFiles.isNotEmpty)
-                                              InkWell(
-                                                onTap: () => _showFilesDialog(sub),
-                                                child: Text(
-                                                  '📎 Файлов: ${sub.reportFiles.length} (посмотреть)',
-                                                  style: const TextStyle(fontSize: 11, color: Colors.blue, decoration: TextDecoration.underline),
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                      Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              IconButton(icon: const Icon(Icons.edit, color: Colors.blueGrey, size: 20), tooltip: 'Редактировать подзадачу', onPressed: () => _showEditSubtaskDialog(sub)),
-                                              IconButton(icon: const Icon(Icons.note_add, color: Colors.orange, size: 20), tooltip: 'Добавить отчет', onPressed: () => _showReportDialog(sub)),
-                                              IconButton(icon: const Icon(Icons.delete, color: Colors.red, size: 20), tooltip: 'Удалить', onPressed: () => _deleteSubtask(sub)),
-                                            ],
-                                          ),
-                                          Text(
-                                            sub.dueDate != null ? DateFormat('dd.MM.yyyy').format(sub.dueDate!) : '--.--.----',
-                                            style: TextStyle(fontSize: 9, color: isOverdue ? Colors.red : Colors.grey, fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+                          bool isOverdue = sub.dueDate != null && sub.dueDate!.isBefore(DateTime.now()) && !sub.isCompleted
