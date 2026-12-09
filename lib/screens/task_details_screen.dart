@@ -35,7 +35,7 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
   void initState() {
     super.initState();
     _loadData();
-<<<<<<< HEAD
+
 =======
     // Подтягиваем подзадачи из облака при открытии экрана
 >>>>>>> 3d48e835c76079c34a205dbda53b7645471e98c2
@@ -487,7 +487,7 @@ class _TaskDetailsScreenState extends State<TaskDetailsScreen> {
                 ? const Center(child: CircularProgressIndicator())
                 : _subtasks.isEmpty
                     ? const Center(child: Text('Нет подзадач. Добавьте первую!', style: TextStyle(color: Colors.grey)))
-<<<<<<< HEAD
+
                     : Builder(
                         builder: (context) {
                           final flattened = _flattenSubtasks();
