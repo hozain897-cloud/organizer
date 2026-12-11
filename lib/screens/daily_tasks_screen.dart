@@ -8,6 +8,7 @@ import '../database/db_helper.dart';
 import '../models/task.dart';
 import 'day_tasks_screen.dart';
 import '../services/sync_service.dart';
+import '../services/auth_service.dart';
 
 class DailyTasksScreen extends StatefulWidget {
   const DailyTasksScreen({super.key});
@@ -36,13 +37,19 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     _updateWeekDays();
     _loadViewPreference();
     _loadTasks();
+    
     _syncSub = SyncService.instance.dataChanged.listen((event) {
-      if (event.table == SyncTable.tasks || event.table == SyncTable.subtasks) _loadTasks();
+      if (event.table == SyncTable.tasks || event.table == SyncTable.subtasks) {
+        _loadTasks();
+      }
     });
   }
 
   @override
-  void dispose() { _syncSub?.cancel(); super.dispose(); }
+  void dispose() {
+    _syncSub?.cancel();
+    super.dispose();
+  }
 
   Future<void> _loadViewPreference() async {
     final prefs = await SharedPreferences.getInstance();
@@ -60,7 +67,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     return DateTime(start.year, start.month, start.day);
   }
 
-  void _updateWeekDays() { _weekDays = List.generate(7, (index) => _currentWeekStart.add(Duration(days: index))); }
+  void _updateWeekDays() => _weekDays = List.generate(7, (index) => _currentWeekStart.add(Duration(days: index)));
   void _nextWeek() => setState(() { _currentWeekStart = _currentWeekStart.add(const Duration(days: 7)); _updateWeekDays(); });
   void _previousWeek() => setState(() { _currentWeekStart = _currentWeekStart.subtract(const Duration(days: 7)); _updateWeekDays(); });
   void _goToCurrentWeek() => setState(() { _currentWeekStart = _getStartOfWeek(DateTime.now()); _updateWeekDays(); });
@@ -100,18 +107,6 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     return task.dueDate!.year == day.year && task.dueDate!.month == day.month && task.dueDate!.day == day.day;
   }).toList();
 
-  Future<void> _toggleTask(Task task) async {
-    final updated = task.copyWith(isCompleted: !task.isCompleted, status: !task.isCompleted ? 2 : 0);
-    await _db.updateTask(updated);
-    final data = {'is_completed': updated.isCompleted, 'status': updated.status};
-    if (SyncService.instance.isOnline) {
-      try { await Supabase.instance.client.from('tasks').update(data).eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {}
-    } else {
-      await _db.addToSyncQueue('tasks', 'update', data, 'title', task.title);
-    }
-    _loadTasks();
-  }
-
   void _showQuickAddTaskDialog() {
     final targetDay = _selectedDay ?? _focusedDay;
     final controller = TextEditingController();
@@ -127,7 +122,11 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
             Navigator.pop(context);
             final newTask = Task(title: title, dueDate: targetDay, status: 0, isPlannerTask: true, createdAt: DateTime.now());
             await _db.insertTask(newTask);
-            final data = {'title': newTask.title, 'is_completed': newTask.isCompleted, 'due_date': newTask.dueDate?.toIso8601String(), 'category': '', 'user_id': Supabase.instance.client.auth.currentUser!.id, 'status': newTask.status, 'assignee': '', 'is_planner_task': true, 'created_at': newTask.createdAt?.toIso8601String()};
+            final data = {
+              'title': newTask.title, 'is_completed': newTask.isCompleted, 'due_date': newTask.dueDate?.toIso8601String(), 
+              'category': '', 'user_id': AuthService.instance.userId!, 'status': newTask.status, 'assignee': '', 
+              'is_planner_task': true, 'created_at': newTask.createdAt?.toIso8601String()
+            };
             if (SyncService.instance.isOnline) {
               try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) { await _db.addToSyncQueue('tasks', 'insert', data, '', ''); }
             } else {
@@ -141,9 +140,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
     ));
   }
 
-  void _openFullDayView(DateTime day) {
-    Navigator.push(context, MaterialPageRoute(builder: (context) => DayTasksScreen(day: day))).then((_) => _loadTasks());
-  }
+  void _openFullDayView(DateTime day) => Navigator.push(context, MaterialPageRoute(builder: (context) => DayTasksScreen(day: day))).then((_) => _loadTasks());
 
   Widget _buildCalendarCell(BuildContext context, DateTime day, List<Task> dayTasks, {required bool isToday, required bool isSelected}) {
     return GestureDetector(
@@ -163,22 +160,19 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
           const Divider(height: 1, thickness: 1),
           Expanded(child: ListView.builder(
             physics: const NeverScrollableScrollPhysics(),
-            itemCount: dayTasks.length > 2 ? 2 : dayTasks.length,
+            itemCount: dayTasks.length > 3 ? 3 : dayTasks.length,
             itemBuilder: (context, index) {
               final task = dayTasks[index];
-              return InkWell(
-                onTap: () => _toggleTask(task),
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-                  decoration: BoxDecoration(color: task.isCompleted ? Colors.grey.shade300 : Colors.blue.shade100, borderRadius: BorderRadius.circular(2)),
-                  child: Text(task.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 9, decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey.shade600 : Colors.black87)),
-                ),
+              return Container(
+                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+                decoration: BoxDecoration(color: task.isCompleted ? Colors.grey.shade300 : Colors.blue.shade100, borderRadius: BorderRadius.circular(2)),
+                child: Text(task.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 9, decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey.shade600 : Colors.black87)),
               );
             },
           )),
-          if (dayTasks.length > 2)
-            Padding(padding: const EdgeInsets.only(bottom: 2), child: Text('+${dayTasks.length - 2}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 9, color: Colors.grey, fontWeight: FontWeight.bold))),
+          if (dayTasks.length > 3)
+            Padding(padding: const EdgeInsets.only(bottom: 2), child: Text('+${dayTasks.length - 3}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 9, color: Colors.grey, fontWeight: FontWeight.bold))),
         ]),
       ),
     );
@@ -212,31 +206,30 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   Widget _buildMonthView() {
     return LayoutBuilder(
       builder: (context, constraints) {
-        const headerHeight = 90.0;
-        const verticalPadding = 16.0;
-        final availableHeight = constraints.maxHeight - headerHeight - verticalPadding;
-        final rowHeight = (availableHeight / 6).clamp(50.0, double.infinity);
-        return SizedBox(
-          height: constraints.maxHeight,
-          child: TableCalendar<Task>(
-            key: ValueKey(_allTasks.length),
-            firstDay: DateTime.utc(2020, 1, 1),
-            lastDay: DateTime.utc(2030, 12, 31),
-            focusedDay: _focusedDay,
-            selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
-            locale: 'ru_RU',
-            startingDayOfWeek: StartingDayOfWeek.monday,
-            rowHeight: rowHeight,
-            headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            calendarStyle: const CalendarStyle(outsideDaysVisible: false),
-            calendarBuilders: CalendarBuilders(
-              defaultBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: false),
-              todayBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: true, isSelected: false),
-              selectedBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: true),
-            ),
-            onDaySelected: (selectedDay, focusedDay) { setState(() { _selectedDay = selectedDay; _focusedDay = focusedDay; }); },
-            onPageChanged: (focusedDay) { _focusedDay = focusedDay; },
+        const headerHeight = 90.0; 
+        final availableHeight = constraints.maxHeight - headerHeight;
+        final rowHeight = availableHeight / 6;
+
+        return TableCalendar<Task>(
+          key: ValueKey(_allTasks.length),
+          firstDay: DateTime.utc(2020, 1, 1),
+          lastDay: DateTime.utc(2030, 12, 31),
+          focusedDay: _focusedDay,
+          selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
+          locale: 'ru_RU',
+          startingDayOfWeek: StartingDayOfWeek.monday,
+          rowHeight: rowHeight,
+          headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true, titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          calendarStyle: const CalendarStyle(outsideDaysVisible: false),
+          calendarBuilders: CalendarBuilders(
+            defaultBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: false),
+            todayBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: true, isSelected: false),
+            selectedBuilder: (context, day, focusedDay) => _buildCalendarCell(context, day, _getTasksForDay(day), isToday: false, isSelected: true),
           ),
+          onDaySelected: (selectedDay, focusedDay) { 
+            setState(() { _selectedDay = selectedDay; _focusedDay = focusedDay; }); 
+          },
+          onPageChanged: (focusedDay) { _focusedDay = focusedDay; },
         );
       },
     );
@@ -269,7 +262,17 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
                     return Card(margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), child: ListTile(
                       dense: true, contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                       title: Text(task.title, style: TextStyle(fontSize: 13, decoration: task.isCompleted ? TextDecoration.lineThrough : null, color: task.isCompleted ? Colors.grey : null)),
-                      trailing: Checkbox(value: task.isCompleted, onChanged: (_) => _toggleTask(task)),
+                      trailing: Checkbox(value: task.isCompleted, onChanged: (_) async {
+                        final updated = task.copyWith(isCompleted: !task.isCompleted);
+                        await _db.updateTask(updated);
+                        final data = {'is_completed': updated.isCompleted};
+                        if (SyncService.instance.isOnline) {
+                          try { await Supabase.instance.client.from('tasks').update(data).eq('id', task.id!).eq('user_id', AuthService.instance.userId!); } catch (e) {}
+                        } else {
+                          await _db.addToSyncQueue('tasks', 'update', data, 'id', task.id.toString());
+                        }
+                        _loadTasks();
+                      }),
                     ));
                   },
                 )),

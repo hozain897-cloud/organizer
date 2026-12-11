@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../services/auth_service.dart';
+import '../services/sync_service.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -12,23 +14,49 @@ class _AuthScreenState extends State<AuthScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _isLoading = false;
-  bool _isSignUp = false; // Переключатель: Вход или Регистрация
+  bool _isSignUp = false;
 
   Future<void> _submit() async {
     setState(() => _isLoading = true);
     try {
+      final email = _emailController.text.trim();
+      final password = _passwordController.text.trim();
+
       if (_isSignUp) {
-        await Supabase.instance.client.auth.signUp(
-          email: _emailController.text.trim(),
-          password: _passwordController.text.trim(),
+        if (!SyncService.instance.isOnline) {
+          throw Exception('Для регистрации нужен интернет');
+        }
+        final response = await Supabase.instance.client.auth.signUp(
+          email: email,
+          password: password,
         );
+        if (response.user != null) {
+          await AuthService.instance.saveSession(response.user!.id, email, password);
+        }
       } else {
-        await Supabase.instance.client.auth.signInWithPassword(
-          email: _emailController.text.trim(),
-          password: _passwordController.text.trim(),
-        );
+        // Пытаемся войти через Supabase, если есть интернет
+        if (SyncService.instance.isOnline) {
+          try {
+            final response = await Supabase.instance.client.auth.signInWithPassword(
+              email: email,
+              password: password,
+            );
+            if (response.user != null) {
+              await AuthService.instance.saveSession(response.user!.id, email, password);
+            }
+          } catch (e) {
+            // Если сеть есть, но произошла ошибка, пробуем оффлайн
+            final offlineSuccess = await AuthService.instance.tryOfflineLogin(email, password);
+            if (!offlineSuccess) rethrow;
+          }
+        } else {
+          // Нет интернета — сразу пробуем оффлайн
+          final offlineSuccess = await AuthService.instance.tryOfflineLogin(email, password);
+          if (!offlineSuccess) {
+            throw Exception('Нет интернета. Проверьте логин/пароль или подключитесь к сети.');
+          }
+        }
       }
-      // После успешного входа main.dart сам переключит экран
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

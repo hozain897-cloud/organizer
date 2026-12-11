@@ -5,6 +5,7 @@ import '../database/db_helper.dart';
 import '../models/department.dart';
 import '../models/employee.dart';
 import '../services/sync_service.dart';
+import '../services/auth_service.dart';
 
 class TeamScreen extends StatefulWidget {
   const TeamScreen({super.key});
@@ -25,7 +26,6 @@ class _TeamScreenState extends State<TeamScreen> {
   void initState() {
     super.initState();
     _loadData();
-
     _syncSub = SyncService.instance.dataChanged.listen((event) {
       if (event.table == SyncTable.departments || event.table == SyncTable.employees) {
         _loadData();
@@ -34,9 +34,13 @@ class _TeamScreenState extends State<TeamScreen> {
   }
 
   @override
-  void dispose() {
-    _syncSub?.cancel();
-    super.dispose();
+  void dispose() { _syncSub?.cancel(); super.dispose(); }
+
+  Future<void> _loadData() async {
+    if (mounted) setState(() => _isLoading = true);
+    final deps = await _db.getAllDepartments();
+    final emps = await _db.getAllEmployees();
+    if (mounted) setState(() { _departments = deps; _employees = emps; _isLoading = false; });
   }
 
   Future<void> _manualSyncTeam() async {
@@ -47,22 +51,7 @@ class _TeamScreenState extends State<TeamScreen> {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Синхронизация команды...')));
     await SyncService.instance.pullTeam();
     await _loadData();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Обновлено: ${_departments.length} отделов, ${_employees.length} сотрудников')),
-      );
-    }
-  }
-
-  Future<void> _loadData() async {
-    if (mounted) setState(() => _isLoading = true);
-    final deps = await _db.getAllDepartments();
-    final emps = await _db.getAllEmployees();
-    if (mounted) setState(() {
-      _departments = deps;
-      _employees = emps;
-      _isLoading = false;
-    });
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Обновлено: ${_departments.length} отделов, ${_employees.length} сотрудников')));
   }
 
   void _showAddEditDepartmentDialog([Department? deptToEdit]) {
@@ -79,10 +68,9 @@ class _TeamScreenState extends State<TeamScreen> {
               final name = controller.text.trim();
               if (name.isEmpty) return;
               Navigator.pop(dialogContext);
-
               if (deptToEdit == null) {
                 await _db.insertDepartment(name);
-                try { await Supabase.instance.client.from('departments').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) { debugPrint('$e'); }
+                try { await Supabase.instance.client.from('departments').insert({'name': name, 'user_id': AuthService.instance.userId!}); } catch (e) { debugPrint('$e'); }
               } else {
                 final updated = deptToEdit.copyWith(name: name);
                 await _db.updateDepartment(updated);
@@ -131,12 +119,10 @@ class _TeamScreenState extends State<TeamScreen> {
                 final name = nameController.text.trim();
                 if (name.isEmpty) return;
                 Navigator.pop(dialogContext);
-
                 final emp = Employee(id: empToEdit?.id, name: name, position: posController.text.trim(), departmentId: selectedDeptId);
-
                 if (empToEdit == null) {
                   await _db.insertEmployee(emp);
-                  try { await Supabase.instance.client.from('employees').insert({'name': emp.name, 'position': emp.position, 'department_id': emp.departmentId, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) { debugPrint('$e'); }
+                  try { await Supabase.instance.client.from('employees').insert({'name': emp.name, 'position': emp.position, 'department_id': emp.departmentId, 'user_id': AuthService.instance.userId!}); } catch (e) { debugPrint('$e'); }
                 } else {
                   await _db.updateEmployee(emp);
                   try { await Supabase.instance.client.from('employees').update({'name': emp.name, 'position': emp.position, 'department_id': emp.departmentId}).eq('id', emp.id!); } catch (e) { debugPrint('$e'); }
@@ -154,18 +140,13 @@ class _TeamScreenState extends State<TeamScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
-
     return DefaultTabController(
       length: 2,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Моя команда'),
           actions: [
-            IconButton(
-              icon: const Icon(Icons.cloud_sync),
-              tooltip: 'Синхронизировать',
-              onPressed: _manualSyncTeam,
-            ),
+            IconButton(icon: const Icon(Icons.cloud_sync), tooltip: 'Синхронизировать', onPressed: _manualSyncTeam),
           ],
           bottom: const TabBar(tabs: [
             Tab(text: 'Сотрудники', icon: Icon(Icons.people)),

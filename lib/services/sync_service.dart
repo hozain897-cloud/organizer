@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -8,6 +9,7 @@ import '../models/task.dart';
 import '../models/department.dart';
 import '../models/employee.dart';
 import 'settings_service.dart';
+import 'auth_service.dart';
 
 enum SyncTable { tasks, categories, departments, employees, subtasks, notes }
 
@@ -27,7 +29,7 @@ class SyncService {
   StreamSubscription? _departmentsStream;
   StreamSubscription? _employeesStream;
   StreamSubscription? _subtasksStream;
-  StreamSubscription? _notesStream; // <-- ДОБАВЛЕНО
+  StreamSubscription? _notesStream;
 
   final _dataChangedController = StreamController<SyncEvent>.broadcast();
   Stream<SyncEvent> get dataChanged => _dataChangedController.stream;
@@ -43,11 +45,19 @@ class SyncService {
       startRealtimeSubscriptions();
     }
 
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      isOnline = true;
+    }
+
     _connectivitySubscription = _connectivity.onConnectivityChanged.listen((List<ConnectivityResult> result) {
       bool wasOffline = !isOnline;
-      isOnline = result.contains(ConnectivityResult.mobile) ||
-          result.contains(ConnectivityResult.wifi) ||
-          result.contains(ConnectivityResult.ethernet);
+      if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+        isOnline = true;
+      } else {
+        isOnline = result.contains(ConnectivityResult.mobile) ||
+            result.contains(ConnectivityResult.wifi) ||
+            result.contains(ConnectivityResult.ethernet);
+      }
 
       if (isOnline) {
         debugPrint('Сеть доступна. Синхронизация...');
@@ -60,9 +70,13 @@ class SyncService {
     });
 
     _connectivity.checkConnectivity().then((result) {
-      isOnline = result.contains(ConnectivityResult.mobile) ||
-          result.contains(ConnectivityResult.wifi) ||
-          result.contains(ConnectivityResult.ethernet);
+      if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+        isOnline = true;
+      } else {
+        isOnline = result.contains(ConnectivityResult.mobile) ||
+            result.contains(ConnectivityResult.wifi) ||
+            result.contains(ConnectivityResult.ethernet);
+      }
       if (isOnline) {
         _processQueue();
         _pullAllData();
@@ -86,14 +100,18 @@ class SyncService {
   void startRealtimeSubscriptions() {
     stopRealtimeSubscriptions();
 
+    final userId = AuthService.instance.userId;
+    if (userId == null) return;
+
     _tasksStream = Supabase.instance.client
         .from('tasks')
         .stream(primaryKey: ['id'])
+        .eq('user_id', userId)
         .listen((data) async {
       if (!isOnline) return;
       final allTasks = data.map((json) => Task(
             id: json['id'],
-            title: json['title'],
+            title: json['title'] ?? '',
             isCompleted: json['is_completed'] ?? false,
             dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
             category: json['category'] ?? '',
@@ -112,9 +130,10 @@ class SyncService {
     _categoriesStream = Supabase.instance.client
         .from('categories')
         .stream(primaryKey: ['id'])
+        .eq('user_id', userId)
         .listen((data) async {
       if (!isOnline) return;
-      final names = data.map((j) => j['name'] as String).toList();
+      final names = data.map((j) => j['name'] as String? ?? '').where((n) => n.isNotEmpty).toList();
       await _db.replaceAllCategories(names);
       _dataChangedController.add(SyncEvent(SyncTable.categories));
     });
@@ -122,9 +141,10 @@ class SyncService {
     _departmentsStream = Supabase.instance.client
         .from('departments')
         .stream(primaryKey: ['id'])
+        .eq('user_id', userId)
         .listen((data) async {
       if (!isOnline) return;
-      final deps = data.map((j) => Department(id: j['id'], name: j['name'])).toList();
+      final deps = data.map((j) => Department(id: j['id'], name: j['name'] ?? 'Без названия')).toList();
       await _db.replaceAllDepartments(deps);
       _dataChangedController.add(SyncEvent(SyncTable.departments));
     });
@@ -132,12 +152,13 @@ class SyncService {
     _employeesStream = Supabase.instance.client
         .from('employees')
         .stream(primaryKey: ['id'])
+        .eq('user_id', userId)
         .listen((data) async {
       if (!isOnline) return;
       final emps = data
           .map((j) => Employee(
                 id: j['id'],
-                name: j['name'],
+                name: j['name'] ?? 'Без имени',
                 position: j['position'] ?? '',
                 departmentId: j['department_id'],
               ))
@@ -149,6 +170,7 @@ class SyncService {
     _subtasksStream = Supabase.instance.client
         .from('subtasks')
         .stream(primaryKey: ['id'])
+        .eq('user_id', userId)
         .listen((data) async {
       if (!isOnline) return;
       if (data.isEmpty) return;
@@ -156,16 +178,13 @@ class SyncService {
       _dataChangedController.add(SyncEvent(SyncTable.subtasks));
     });
 
-    // НОВОЕ: Realtime для заметок
     _notesStream = Supabase.instance.client
         .from('notes')
         .stream(primaryKey: ['id'])
+        .eq('user_id', userId)
         .listen((data) async {
       if (!isOnline) return;
-      if (data.isEmpty) {
-        debugPrint('Realtime notes: пустой список из облака, пропускаем');
-        return;
-      }
+      if (data.isEmpty) return;
       await _db.replaceAllNotes(data);
       _dataChangedController.add(SyncEvent(SyncTable.notes));
     });
@@ -178,7 +197,7 @@ class SyncService {
     _employeesStream?.cancel();
     _subtasksStream?.cancel();
     _notesStream?.cancel();
-    
+
     _tasksStream = null;
     _categoriesStream = null;
     _departmentsStream = null;
@@ -217,8 +236,15 @@ class SyncService {
   Future<void> pullCategories() async {
     if (!isOnline) return;
     try {
-      final cloudCats = await Supabase.instance.client.from('categories').select();
-      final catNames = cloudCats.map((j) => j['name'] as String).toList();
+      final userId = AuthService.instance.userId;
+      if (userId == null) return;
+      
+      final cloudCats = await Supabase.instance.client
+          .from('categories')
+          .select()
+          .eq('user_id', userId);
+      
+      final catNames = cloudCats.map((j) => j['name'] as String? ?? '').where((n) => n.isNotEmpty).toList();
       await _db.replaceAllCategories(catNames);
       _dataChangedController.add(SyncEvent(SyncTable.categories));
     } catch (e) {
@@ -229,16 +255,27 @@ class SyncService {
   Future<void> pullTeam() async {
     if (!isOnline) return;
     try {
-      final cloudDeps = await Supabase.instance.client.from('departments').select();
-      final deps = cloudDeps.map((j) => Department(id: j['id'], name: j['name'])).toList();
+      final userId = AuthService.instance.userId;
+      if (userId == null) return;
+      
+      final cloudDeps = await Supabase.instance.client
+          .from('departments')
+          .select()
+          .eq('user_id', userId);
+      
+      final deps = cloudDeps.map((j) => Department(id: j['id'], name: j['name'] ?? 'Без названия')).toList();
       await _db.replaceAllDepartments(deps);
       _dataChangedController.add(SyncEvent(SyncTable.departments));
 
-      final cloudEmps = await Supabase.instance.client.from('employees').select();
+      final cloudEmps = await Supabase.instance.client
+          .from('employees')
+          .select()
+          .eq('user_id', userId);
+      
       final emps = cloudEmps
           .map((j) => Employee(
                 id: j['id'],
-                name: j['name'],
+                name: j['name'] ?? 'Без имени',
                 position: j['position'] ?? '',
                 departmentId: j['department_id'],
               ))
@@ -253,7 +290,14 @@ class SyncService {
   Future<void> pullSubtasks() async {
     if (!isOnline) return;
     try {
-      final cloudSubtasks = await Supabase.instance.client.from('subtasks').select();
+      final userId = AuthService.instance.userId;
+      if (userId == null) return;
+      
+      final cloudSubtasks = await Supabase.instance.client
+          .from('subtasks')
+          .select()
+          .eq('user_id', userId);
+      
       if (cloudSubtasks.isEmpty) return;
       await _db.replaceAllSubtasks(cloudSubtasks);
       _dataChangedController.add(SyncEvent(SyncTable.subtasks));
@@ -262,11 +306,17 @@ class SyncService {
     }
   }
 
-  // НОВОЕ: Ручное скачивание заметок
   Future<void> pullNotes() async {
     if (!isOnline) return;
     try {
-      final cloudNotes = await Supabase.instance.client.from('notes').select();
+      final userId = AuthService.instance.userId;
+      if (userId == null) return;
+      
+      final cloudNotes = await Supabase.instance.client
+          .from('notes')
+          .select()
+          .eq('user_id', userId);
+      
       if (cloudNotes.isEmpty) return;
       await _db.replaceAllNotes(cloudNotes);
       _dataChangedController.add(SyncEvent(SyncTable.notes));
@@ -277,10 +327,20 @@ class SyncService {
 
   Future<void> _pullAllData() async {
     try {
-      final cloudTasks = await Supabase.instance.client.from('tasks').select();
+      // Принудительно обновляем сессию перед синхронизацией
+      await Supabase.instance.client.auth.refreshSession();
+      
+      final userId = AuthService.instance.userId;
+      if (userId == null) return;
+
+      final cloudTasks = await Supabase.instance.client
+          .from('tasks')
+          .select()
+          .eq('user_id', userId);
+      
       final allTasks = cloudTasks.map((json) => Task(
             id: json['id'],
-            title: json['title'],
+            title: json['title'] ?? '',
             isCompleted: json['is_completed'] ?? false,
             dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
             category: json['category'] ?? '',
@@ -298,7 +358,7 @@ class SyncService {
       await pullCategories();
       await pullTeam();
       await pullSubtasks();
-      await pullNotes(); // <-- ДОБАВЛЕНО
+      await pullNotes();
     } catch (e) {
       debugPrint('Ошибка pullAllData: $e');
     }

@@ -3,7 +3,7 @@ import 'dart:convert';
 class Subtask {
   final int? id;
   final int? taskId;
-  final int? parentSubtaskId; // NEW
+  final int? parentSubtaskId;
   final String title;
   final bool isCompleted;
   final String assignee;

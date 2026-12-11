@@ -4,18 +4,24 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'screens/main_screen.dart';
 import 'screens/auth_screen.dart';
 import 'screens/lock_screen.dart';
+import 'screens/settings_screen.dart';
 import 'services/sync_service.dart';
 import 'services/lock_service.dart';
-import 'services/settings_service.dart'; // <-- новый импорт
+import 'services/settings_service.dart';
+import 'services/auth_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  
   await Supabase.initialize(
     url: 'https://dayxlubknzkeizrfxjri.supabase.co',
-    anonKey: 'sb_publishable_FvF70-1_PFd_MuxoXiSaTA_Pk1lAEip', // <-- ВАШ КЛЮЧ
+    anonKey: 'sb_publishable_FvF70-1_PFd_MuxoXiSaTA_Pk1lAEip',
   );
+
   SyncService.instance.init();
-  await SettingsService.instance.loadFromCache(); // <-- грузим кэш до запуска
+  await AuthService.instance.init();
+  await SettingsService.instance.loadFromCache();
+  
   runApp(const OrganizerApp());
 }
 
@@ -57,15 +63,10 @@ class AuthGate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<AuthState>(
-      stream: Supabase.instance.client.auth.onAuthStateChange,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(body: Center(child: CircularProgressIndicator()));
-        }
-        if (snapshot.hasData && snapshot.data!.session != null) {
-          return const LockGate();
-        }
+    return ValueListenableBuilder<bool>(
+      valueListenable: AuthService.instance.isLoggedInNotifier,
+      builder: (context, isLoggedIn, _) {
+        if (isLoggedIn) return const LockGate();
         return const AuthScreen();
       },
     );
@@ -89,9 +90,7 @@ class _LockGateState extends State<LockGate> {
   }
 
   Future<void> _check() async {
-    // Загружаем настройки из облака при наличии сессии
     SettingsService.instance.loadFromCloud();
-
     final method = await LockService.instance.getMethod();
     if (mounted) {
       setState(() => _needsLock = method != LockMethod.none && !LockService.isUnlocked);

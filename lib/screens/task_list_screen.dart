@@ -8,6 +8,7 @@ import '../models/employee.dart';
 import '../widgets/kanban_board.dart';
 import 'task_details_screen.dart';
 import '../services/sync_service.dart';
+import '../services/auth_service.dart';
 
 class TaskListScreen extends StatefulWidget {
   const TaskListScreen({super.key});
@@ -75,17 +76,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
     });
   }
 
-  // ФУНКЦИЯ ДЛЯ ОБРАБОТКИ ОШИБКИ JWT
-  Future<void> _handleAuthError(dynamic e) async {
-    if (e is PostgrestException && e.code == 'PGRST303') {
-      debugPrint('Токен истек. Принудительный выход...');
-      await Supabase.instance.client.auth.signOut();
-    } else if (e.toString().contains('JWT expired')) {
-      debugPrint('Токен истек (строка). Принудительный выход...');
-      await Supabase.instance.client.auth.signOut();
-    }
-  }
-
   Future<void> _manualSyncTasks() async {
     if (!SyncService.instance.isOnline) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет интернета')));
@@ -99,7 +89,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
           .where((json) => json['is_planner_task'] != true)
           .map((json) => Task(
                 id: json['id'],
-                title: json['title'],
+                title: json['title'] ?? '',
                 isCompleted: json['is_completed'] ?? false,
                 dueDate: json['due_date'] != null ? DateTime.parse(json['due_date']) : null,
                 category: json['category'] ?? '',
@@ -118,7 +108,6 @@ class _TaskListScreenState extends State<TaskListScreen> {
         );
       }
     } catch (e) {
-      await _handleAuthError(e); // Проверяем на JWT expired
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка: $e')));
       }
@@ -179,11 +168,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
                           setStateDialog(() {});
                           catController.clear();
                           if (SyncService.instance.isOnline) {
-                            try { await Supabase.instance.client.from('categories').insert({'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}); } catch (e) {
-                              await _handleAuthError(e);
-                            }
+                            try { await Supabase.instance.client.from('categories').insert({'name': name, 'user_id': AuthService.instance.userId!}); } catch (e) { debugPrint('$e'); }
                           } else {
-                            await _db.addToSyncQueue('categories', 'insert', {'name': name, 'user_id': Supabase.instance.client.auth.currentUser!.id}, '', '');
+                            await _db.addToSyncQueue('categories', 'insert', {'name': name, 'user_id': AuthService.instance.userId!}, '', '');
                           }
                         }
                       },
@@ -208,9 +195,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                                   setState(() => _categories.remove(cat));
                                   setStateDialog(() {});
                                   if (SyncService.instance.isOnline) {
-                                    try { await Supabase.instance.client.from('categories').delete().eq('name', cat).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {
-                                      await _handleAuthError(e);
-                                    }
+                                    try { await Supabase.instance.client.from('categories').delete().eq('name', cat).eq('user_id', AuthService.instance.userId!); } catch (e) {}
                                   } else {
                                     await _db.addToSyncQueue('categories', 'delete', {}, 'name', cat);
                                   }
@@ -308,7 +293,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                     'is_completed': newTask.isCompleted,
                     'due_date': newTask.dueDate?.toIso8601String(),
                     'category': newTask.category,
-                    'user_id': Supabase.instance.client.auth.currentUser!.id,
+                    'user_id': AuthService.instance.userId!,
                     'status': newTask.status,
                     'assignee': newTask.assignee,
                     'is_planner_task': false,
@@ -316,7 +301,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
                   };
                   if (SyncService.instance.isOnline) {
                     try { await Supabase.instance.client.from('tasks').insert(data); } catch (e) {
-                      await _handleAuthError(e);
+                      debugPrint('$e');
                       await _db.addToSyncQueue('tasks', 'insert', data, '', '');
                     }
                   } else {
@@ -332,12 +317,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
                     'assignee': updatedTask.assignee,
                   };
                   if (SyncService.instance.isOnline) {
-                    try { await Supabase.instance.client.from('tasks').update(data).eq('title', taskToEdit.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {
-                      await _handleAuthError(e);
-                      await _db.addToSyncQueue('tasks', 'update', data, 'title', taskToEdit.title);
-                    }
+                    try { await Supabase.instance.client.from('tasks').update(data).eq('id', taskToEdit.id!).eq('user_id', AuthService.instance.userId!); } catch (e) { debugPrint('$e'); }
                   } else {
-                    await _db.addToSyncQueue('tasks', 'update', data, 'title', taskToEdit.title);
+                    await _db.addToSyncQueue('tasks', 'update', data, 'id', taskToEdit.id.toString());
                   }
                 }
                 _loadTasks();
@@ -354,11 +336,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
     await _db.updateTask(updatedTask);
     final data = {'is_completed': updatedTask.isCompleted, 'status': updatedTask.status};
     if (SyncService.instance.isOnline) {
-      try { await Supabase.instance.client.from('tasks').update(data).eq('title', updatedTask.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {
-        await _handleAuthError(e);
-      }
+      try { await Supabase.instance.client.from('tasks').update(data).eq('id', updatedTask.id!).eq('user_id', AuthService.instance.userId!); } catch (e) {}
     } else {
-      await _db.addToSyncQueue('tasks', 'update', data, 'title', updatedTask.title);
+      await _db.addToSyncQueue('tasks', 'update', data, 'id', updatedTask.id.toString());
     }
     _loadTasks();
   }
@@ -371,11 +351,9 @@ class _TaskListScreenState extends State<TaskListScreen> {
     if (task.id == null) return;
     await _db.deleteTask(task.id!);
     if (SyncService.instance.isOnline) {
-      try { await Supabase.instance.client.from('tasks').delete().eq('title', task.title).eq('user_id', Supabase.instance.client.auth.currentUser!.id); } catch (e) {
-        await _handleAuthError(e);
-      }
+      try { await Supabase.instance.client.from('tasks').delete().eq('id', task.id!).eq('user_id', AuthService.instance.userId!); } catch (e) {}
     } else {
-      await _db.addToSyncQueue('tasks', 'delete', {}, 'title', task.title);
+      await _db.addToSyncQueue('tasks', 'delete', {}, 'id', task.id.toString());
     }
     setState(() => _tasks.removeWhere((t) => t.id == task.id));
   }
@@ -392,7 +370,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
           IconButton(icon: const Icon(Icons.cloud_sync), tooltip: 'Синхронизировать', onPressed: _manualSyncTasks),
           IconButton(icon: const Icon(Icons.category), onPressed: _showManageCategoriesDialog),
           IconButton(icon: Icon(_isKanbanView ? Icons.view_list : Icons.view_kanban), onPressed: () => setState(() => _isKanbanView = !_isKanbanView)),
-          IconButton(icon: const Icon(Icons.logout), onPressed: () async => await Supabase.instance.client.auth.signOut()),
+          // КНОПКА ВЫХОДА УДАЛЕНА
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(50),

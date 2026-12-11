@@ -5,7 +5,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:version/version.dart';
 
 class UpdateService {
-  // Добавлен параметр showNoUpdateMessage (по умолчанию false для автопроверки при запуске)
   static Future<void> checkForUpdates(BuildContext context, {bool showNoUpdateMessage = false}) async {
     if (showNoUpdateMessage && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -17,6 +16,9 @@ class UpdateService {
       final packageInfo = await PackageInfo.fromPlatform();
       final currentVersion = Version.parse(packageInfo.version);
       
+      debugPrint('=== ПРОВЕРКА ОБНОВЛЕНИЙ ===');
+      debugPrint('Текущая версия (из pubspec.yaml): ${packageInfo.version}');
+      
       final response = await Supabase.instance.client
           .from('app_versions')
           .select()
@@ -24,18 +26,25 @@ class UpdateService {
           .limit(1)
           .maybeSingle();
 
-      if (response == null) return;
+      if (response == null) {
+        debugPrint('В таблице app_versions нет записей');
+        return;
+      }
 
       final latestVersion = Version.parse(response['version']);
       final downloadUrl = response['download_url'];
       final releaseNotes = response['release_notes'] ?? 'Нет описания обновлений';
 
+      debugPrint('Версия в Supabase: ${response['version']}');
+      debugPrint('Сравнение: $currentVersion vs $latestVersion');
+
       if (latestVersion > currentVersion) {
+        debugPrint('ПРЕДЛАГАЕМ ОБНОВЛЕНИЕ');
         if (context.mounted) {
           _showUpdateDialog(context, latestVersion.toString(), releaseNotes, downloadUrl);
         }
       } else {
-        // Если обновлений нет и мы нажали кнопку вручную
+        debugPrint('ОБНОВЛЕНИЕ НЕ ТРЕБУЕТСЯ');
         if (showNoUpdateMessage && context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('У вас установлена последняя версия!')),
@@ -87,8 +96,19 @@ class UpdateService {
               label: const Text('Скачать'),
               onPressed: () async {
                 final uri = Uri.parse(url);
-                if (await canLaunchUrl(uri)) {
+                try {
+                  // Пытаемся запустить ссылку напрямую, без проверки canLaunchUrl
                   await launchUrl(uri, mode: LaunchMode.externalApplication);
+                } catch (e) {
+                  // Если не получилось — показываем сообщение
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Не удалось открыть ссылку: $e'),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                  }
                 }
                 if (context.mounted) Navigator.pop(context);
               },
